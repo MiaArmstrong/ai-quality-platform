@@ -64,6 +64,7 @@ AQP_OPENAI_MODEL_STANDARD=<model-id>
 AQP_OPENAI_MODEL_HIGH_REASONING=<model-id>
 AQP_OPENAI_MAX_INPUT_TOKENS=32000
 AQP_OPENAI_MAX_OUTPUT_TOKENS=4096
+AQP_OPENAI_SERVICE_TIER=<optional: e.g. default>
 AQP_OPENAI_PRICING_JSON={"<model-id>":{"input_per_million":0,"cached_input_per_million":0,"cache_write_per_million":0,"output_per_million":0}}
 ```
 

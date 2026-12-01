@@ -26,6 +26,7 @@ providers:
       standard: "AQP_OPENAI_MODEL_STANDARD"
       high_reasoning: "AQP_OPENAI_MODEL_HIGH_REASONING"
     pricing_env: "AQP_OPENAI_PRICING_JSON"
+    service_tier_env: "AQP_OPENAI_SERVICE_TIER"
     max_output_tokens_env: "AQP_OPENAI_MAX_OUTPUT_TOKENS"
     max_input_tokens_env: "AQP_OPENAI_MAX_INPUT_TOKENS"
 

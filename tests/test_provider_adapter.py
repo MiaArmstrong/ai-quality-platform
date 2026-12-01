@@ -106,6 +106,14 @@ class ProviderConfigTests(unittest.TestCase):
         config = OpenAIProviderConfig.from_environment(self.contract, env)
         self.assertEqual(("e", "s", "h"), tuple(config.resolve_model(tier) for tier in ("economy", "standard", "high_reasoning")))
 
+    def test_service_tier_is_read_from_its_configured_environment_variable(self):
+        base = {"OPENAI_API_KEY": "synthetic", "AQP_OPENAI_MODEL_ECONOMY": "e", "AQP_OPENAI_MODEL_STANDARD": "s", "AQP_OPENAI_MODEL_HIGH_REASONING": "h"}
+        self.assertEqual("AQP_OPENAI_SERVICE_TIER", self.contract["service_tier_env"])
+        configured = OpenAIProviderConfig.from_environment(self.contract, {**base, "AQP_OPENAI_SERVICE_TIER": "default", "AQP_OPENAI_PRICING_JSON": "{}"})
+        self.assertEqual("default", configured.service_tier)
+        self.assertIsNone(OpenAIProviderConfig.from_environment(self.contract, base).service_tier)
+        self.assertIsNone(OpenAIProviderConfig.from_environment(self.contract, {**base, "AQP_OPENAI_SERVICE_TIER": ""}).service_tier)
+
 
 class ContextCompilerTests(unittest.TestCase):
     def test_compiles_only_role_dependencies_and_hashes_sources(self):
@@ -169,10 +177,20 @@ class OpenAIProviderTests(unittest.TestCase):
         self.assertTrue(responses.calls[0]["text"]["format"]["strict"])
         self.assertNotIn("tools", responses.calls[0])
         self.assertIs(False, responses.calls[0]["store"])
+        self.assertNotIn("service_tier", responses.calls[0])
         self.assertNotIn("synthetic", json.dumps(responses.calls[0]))
         sent_schema = responses.calls[0]["text"]["format"]["schema"]
         validate_openai_structured_output_schema(sent_schema)
         self.assertEqual({"type", "name", "strict", "schema"}, set(responses.calls[0]["text"]["format"]))
+
+    def test_configured_service_tier_is_sent_without_tools_and_preserves_store_false(self):
+        responses = FakeResponses([json.dumps(artifact_payload())])
+        config = OpenAIProviderConfig("synthetic", {"high_reasoning": "configured-model"}, service_tier="flex")
+        provider = OpenAIProvider(config, SimpleNamespace(responses=responses))
+        provider.execute(self.request())
+        self.assertEqual("flex", responses.calls[0]["service_tier"])
+        self.assertIs(False, responses.calls[0]["store"])
+        self.assertNotIn("tools", responses.calls[0])
 
     def test_malformed_and_schema_invalid_output_are_not_coerced(self):
         malformed, _ = self.provider(["not-json"])

@@ -49,6 +49,7 @@ class OpenAIProviderConfig:
     pricing: Mapping[str, Mapping[str, float]] | None = None
     max_output_tokens: int | None = None
     max_input_tokens: int | None = None
+    service_tier: str | None = None
 
     @classmethod
     def from_environment(cls, provider_contract: Mapping[str, Any], environ: Mapping[str, str] | None = None) -> "OpenAIProviderConfig":
@@ -81,7 +82,9 @@ class OpenAIProviderConfig:
             if value <= 0:
                 raise ProviderConfigurationError(f"{name} must be a positive integer")
             return value
-        return cls(api_key, models, pricing, positive_integer("max_output_tokens_env"), positive_integer("max_input_tokens_env"))
+        service_tier_name = provider_contract.get("service_tier_env")
+        service_tier = (env.get(service_tier_name) or None) if service_tier_name else None
+        return cls(api_key, models, pricing, positive_integer("max_output_tokens_env"), positive_integer("max_input_tokens_env"), service_tier)
 
     def resolve_model(self, tier: str) -> str:
         try:
@@ -135,6 +138,8 @@ class OpenAIProvider:
             "text": {"format": {"type": "json_schema", "name": "role_execution", "strict": True, "schema": provider_schema}},
             "store": False,
         }
+        if self.config.service_tier is not None:
+            request_args["service_tier"] = self.config.service_tier
         if self.config.max_output_tokens is not None:
             request_args["max_output_tokens"] = self.config.max_output_tokens
         try:
