@@ -4,8 +4,6 @@ import copy
 import tempfile
 import unittest
 import json
-import uuid
-from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -137,6 +135,9 @@ class NodeRoutingRuntimeTests(unittest.TestCase):
         data = compile_system(ROOT).as_dict()
         role = data["registry"]["agents"]["implementer"]
         role["default_tier"], role["escalation_tier"] = "economy", "high_reasoning"
+        # Widen the policy so the role's non-adjacent escalation target is a valid configuration.
+        data["registry"]["routing_policy"]["allowed_transitions"]["economy"] = ["standard", "high_reasoning"]
+        self.assertEqual([], validate_registry_data(ROOT, data["registry"], data["workflows"]))
         compiled = CompiledSystem(
             data["schema_version"], data["snapshot_hash"], data["source_hashes"],
             data["registry"], data["workflows"], tuple(data["artifact_types"]),
@@ -156,30 +157,27 @@ class NodeRoutingRuntimeTests(unittest.TestCase):
         data = compile_system(ROOT).as_dict()
         role = data["registry"]["agents"]["architect"]
         role["default_tier"], role["escalation_tier"] = "standard", "high_reasoning"
-        compiled = CompiledSystem(
-            data["schema_version"], data["snapshot_hash"], data["source_hashes"],
-            data["registry"], data["workflows"], tuple(data["artifact_types"]),
-            data["artifact_contracts"], data["capabilities"],
+        compiled = with_node_routing(
+            CompiledSystem(
+                data["schema_version"], data["snapshot_hash"], data["source_hashes"],
+                data["registry"], data["workflows"], tuple(data["artifact_types"]),
+                data["artifact_contracts"], data["capabilities"],
+            ),
+            "automate", "design", {"initial_tier": "standard", "escalation_tier": None},
         )
-        node = {"id": "design", "type": "task", "role_id": "architect", "requires": ["work_item"], "produces": ["automation_design", "sources_of_record"], "routing": {"initial_tier": "standard", "escalation_tier": None}, "actions": [{"capability": "repo.read", "resource": "."}, {"capability": "artifacts.read", "resource": "work_item"}, {"capability": "artifacts.write", "resource": "automation_design"}, {"capability": "artifacts.write", "resource": "sources_of_record"}]}
         responses = FakeResponses([json.dumps(artifact_payload(escalate=True)), json.dumps(artifact_payload())])
         provider = OpenAIProvider(OpenAIProviderConfig("synthetic", {"high_reasoning": "high", "standard": "standard"}), SimpleNamespace(responses=responses))
         selected = ProviderRoleExecutor(ContextCompiler(ROOT, compiled), provider)
         engine = OrchestrationEngine(compiled, self.store, RoleDispatchExecutor(selected, MockRoleExecutor(), {"architect"}))
-        run_id = str(uuid.uuid4()); now = datetime.now(timezone.utc).isoformat()
-        self.store.connection.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?)", (run_id, "automate", compiled.snapshot_hash, "design", "CREATED", now, now))
-        engine._artifact(run_id, "work_item", "input", {"id": "ROUTING-PROVIDER"})
-        engine._set_state(run_id, "CONTEXT_READY")
-        engine._set_state(run_id, "ROUTED")
-        engine._execute_task(run_id, node)
-        attempts = self.store.connection.execute("SELECT attempt,tier,status FROM task_attempts WHERE run_id=? ORDER BY attempt", (run_id,)).fetchall()
+        run_id = engine.start({"id": "ROUTING-PROVIDER"})
+        attempts = self.store.connection.execute("SELECT attempt,tier,status FROM task_attempts WHERE run_id=? AND node_id='design' ORDER BY attempt", (run_id,)).fetchall()
         self.assertEqual([(1, "standard", "INVALID_OUTPUT"), (2, "standard", "COMPLETED")], [tuple(row) for row in attempts])
         provider_rows = self.store.connection.execute("SELECT semantic_validation_status,semantic_rule_ids_json FROM provider_attempts WHERE run_id=? ORDER BY id", (run_id,)).fetchall()
         self.assertEqual(["INVALID", "VALID"], [row[0] for row in provider_rows])
         self.assertIn("architect_escalation_unavailable_tier/v1", json.loads(provider_rows[0][1]))
         self.assertEqual(
             [("standard", "standard", "none")] * 2,
-            [tuple(r) for r in self.store.connection.execute("SELECT requested_tier,selected_tier,transition FROM routing_events WHERE run_id=? ORDER BY id", (run_id,))],
+            [tuple(r) for r in self.store.connection.execute("SELECT requested_tier,selected_tier,transition FROM routing_events WHERE run_id=? AND task_id='design' ORDER BY id", (run_id,))],
         )
 
 
