@@ -27,7 +27,9 @@ ENV_TEMPLATES = frozenset({".env.example", ".env.template"})
 
 
 def _reason(path: str) -> str | None:
-    parts = PurePosixPath(path.replace("\\", "/")).parts
+    # Case-insensitive: Windows/macOS checkouts are case-insensitive, and a
+    # case variant must not slip past a case-sensitive Linux runner.
+    parts = tuple(p.casefold() for p in PurePosixPath(path.replace("\\", "/")).parts)
     for part in parts[:-1]:
         if part in FORBIDDEN_DIRS:
             return f"inside forbidden directory '{part}/'"
@@ -46,15 +48,17 @@ def find_forbidden(paths) -> list[tuple[str, str]]:
 
 def tracked_files(root: Path = ROOT) -> list[str]:
     out = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-z"],
-        check=True, capture_output=True, text=True, encoding="utf-8",
+        ["git", "-C", str(root), "ls-files", "-z"], check=True, capture_output=True,
     ).stdout
-    return [p for p in out.split("\0") if p]
+    # surrogateescape: an undecodable tracked name must not crash the guard.
+    text = out.decode("utf-8", errors="surrogateescape")
+    return [p for p in text.split("\0") if p]
 
 
-def main() -> int:
+def main(lister=tracked_files) -> int:
+    """`lister` is injectable for tests; it returns the tracked paths."""
     try:
-        paths = tracked_files()
+        paths = lister()
     except (OSError, subprocess.CalledProcessError) as exc:
         print(f"ERROR: cannot list tracked files: {exc}", file=sys.stderr)
         return 2
@@ -63,7 +67,7 @@ def main() -> int:
         return 2
     bad = find_forbidden(paths)
     for path, reason in bad:
-        print(f"FORBIDDEN: {path}: {reason}")
+        print(f"FORBIDDEN: {ascii(path)}: {reason}")
     if bad:
         print(f"FAILED: {len(bad)} forbidden tracked path(s)")
         return 1

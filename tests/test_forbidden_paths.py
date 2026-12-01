@@ -1,3 +1,6 @@
+import contextlib
+import io
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -49,6 +52,61 @@ class ForbiddenPathsTests(unittest.TestCase):
         paths = guard.tracked_files()
         self.assertTrue(paths)  # not vacuous
         self.assertEqual(guard.find_forbidden(paths), [])
+
+    def test_case_variants_fail(self):
+        self.assertEqual(
+            len(bad([".Portfolio-Review/a", "docs/.PORTFOLIO-REVIEW/b", ".ENV", "svc/.Env.Local"])), 4
+        )
+
+    def test_case_variant_templates_pass(self):
+        self.assertEqual(bad([".ENV.EXAMPLE"]), [])
+
+
+def run_main(lister):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = guard.main(lister)
+    return code, out.getvalue(), err.getvalue()
+
+
+class MainExitCodeTests(unittest.TestCase):
+    def test_clean_list_exits_0(self):
+        code, out, _ = run_main(lambda: ["README.md", "tools/a.py"])
+        self.assertEqual(code, 0)
+        self.assertIn("none forbidden", out)
+
+    def test_forbidden_exits_1_and_names_path(self):
+        code, out, _ = run_main(lambda: ["README.md", ".portfolio-review/x.json"])
+        self.assertEqual(code, 1)
+        self.assertIn("FORBIDDEN: '.portfolio-review/x.json'", out)
+
+    def test_empty_list_exits_2(self):
+        code, _, err = run_main(lambda: [])
+        self.assertEqual(code, 2)
+        self.assertIn("vacuous", err)
+
+    def test_listing_failure_exits_2(self):
+        def boom():
+            raise subprocess.CalledProcessError(128, "git")
+
+        def missing():
+            raise FileNotFoundError("git")
+
+        self.assertEqual(run_main(boom)[0], 2)
+        self.assertEqual(run_main(missing)[0], 2)
+
+    def test_undecodable_name_does_not_crash(self):
+        raw = b"docs/caf" + bytes([0xE9]) + b".md" + bytes(1) + b".portfolio-review/x" + bytes(1)
+        text = raw.decode("utf-8", errors="surrogateescape")
+        paths = [p for p in text.split(chr(0)) if p]
+        self.assertEqual(len(paths), 2)
+        code, out, _ = run_main(lambda: paths)
+        self.assertEqual(code, 1)
+        self.assertIn(".portfolio-review/x", out)
+        self.assertEqual(run_main(lambda: [paths[0]])[0], 0)
+
+    def test_real_lister_runs_in_repo(self):
+        self.assertEqual(guard.main(), 0)
 
 
 if __name__ == "__main__":

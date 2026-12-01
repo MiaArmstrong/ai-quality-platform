@@ -163,8 +163,9 @@ python tools/run_offline_tests.py --min-tests $MIN_TESTS --check-results <runner
 `git ls-files` contains private review material (a `.portfolio-review/`
 directory at any depth) or `.env`-style files (`.env`, `.env.*`, at any depth;
 `.env.example` and `.env.template` are allowed). `.gitignore` is the first line
-of defense; the guard is the backstop for force-added files. The pattern list
-lives only in that script.
+of defense; the guard is the backstop for force-added files. The guard's
+pattern list lives only in that script (`.gitignore` carries its own
+ignore patterns). Matching is case-insensitive.
 
 `tools/run_offline_tests.py` uses the same discovery as
 `python -m unittest discover -s tests -v`, prints one line

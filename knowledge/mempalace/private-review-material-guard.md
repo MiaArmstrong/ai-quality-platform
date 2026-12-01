@@ -1,12 +1,13 @@
 # Private review material kept out of the repository
 
-**Status:** validated
+**Status:** working (hosted CI run of the guard not yet observed)
+
 **Last reviewed:** 2026-11-30
 
 ## Observation
 
 Private review material that was once untracked in the working tree of this public
-repository has been moved outside the repository by the owner (issue #20, option
+repository has been moved outside the repository on the owner's instruction (issue #20, option
 B). `.gitignore` carries a defensive `.portfolio-review/` entry, and
 `tools/check_forbidden_paths.py` fails CI if any tracked path is under a
 `.portfolio-review/` directory (any depth) or is an `.env`-style file other than
