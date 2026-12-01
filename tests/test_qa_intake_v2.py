@@ -201,6 +201,101 @@ class IntakeSemanticRuleTests(unittest.TestCase):
         self.assertEqual("VALID", valid.status)
         self.assertEqual("VALID", self._escalation_with_extra_ref(None).status)
 
+    def _boundary_case(self):
+        case = copy.deepcopy(self.case)
+        case["work_item"]["objective"] = {"text": "Validate arithmetic."}
+        case["work_item"]["objective_history"] = ["older objective"]
+        case["work_item"]["requirementsX"] = [{"status": "CURRENT", "text": "sibling"}]
+        readiness = case["readiness"]
+        item = {"description": "d", "blocks_readiness": False}
+        readiness.update({
+            "missing_information": [dict(item, gap_id="g")], "missing_information_old": [dict(item, gap_id="g")],
+            "conflicts": [dict(item, conflict_id="c", sources=["work_item"])], "conflicts_archive": [dict(item, conflict_id="c", sources=["work_item"])],
+            "blocking_conditions": ["b"], "blocking_conditions_x": ["b"],
+            "candidate_tests": [{"test_id": "t", "description": "d", "expected_result": "e"}], "candidate_tests_old": [{"test_id": "t"}],
+            "risks_notes": ["r"], "risks_notes_x": ["r"],
+        })
+        case["sources"]["sources_extra"] = ["x"]
+        return case
+
+    def _boundary_validate(self, basis, artifact_type, pointer, escalation_reason=None):
+        case = self._boundary_case()
+        inputs = inputs_for(case)
+        artifact = valid_intake(case)
+        outcome = "success"
+        if escalation_reason is None:
+            artifact["automation_considerations"][0].update({"basis": basis, "evidence_refs": [ref(inputs, artifact_type, pointer)]})
+        else:
+            artifact["escalation"] = {"requested": True, "reason_code": escalation_reason, "evidence_refs": [ref(inputs, artifact_type, pointer)]}
+            outcome = "escalate"
+        return self.validator.validate(role_id="intake_analyst", outcome=outcome, artifacts={"qa_intake": artifact}, escalation_available=True, input_artifacts=inputs, input_evidence_manifest=manifest_for(inputs))
+
+    def test_evidence_relevance_and_escalation_rules_match_at_pointer_segment_boundaries(self):
+        cases = [
+            # (basis, artifact_type, pointer, qualifies)
+            ("EXPLICIT_REQUIREMENT", "work_item", "/objective", True),
+            ("EXPLICIT_REQUIREMENT", "work_item", "/objective/text", True),
+            ("EXPLICIT_REQUIREMENT", "work_item", "/objective_history", False),
+            ("EXPLICIT_REQUIREMENT", "work_item", "/requirements/0", True),
+            ("EXPLICIT_REQUIREMENT", "work_item", "/requirements/0/text", True),
+            ("EXPLICIT_REQUIREMENT", "work_item", "/requirementsX/0", False),
+            ("IMPLEMENTATION_STATUS", "work_item", "/requirements/0/text", True),
+            ("IMPLEMENTATION_STATUS", "work_item", "/requirementsX/0", False),
+            ("UPSTREAM_GAP", "requirements_readiness", "/missing_information/0", True),
+            ("UPSTREAM_GAP", "requirements_readiness", "/missing_information/0/description", True),
+            ("UPSTREAM_GAP", "requirements_readiness", "/missing_information_old/0", False),
+            ("UPSTREAM_CONFLICT", "requirements_readiness", "/conflicts/0", True),
+            ("UPSTREAM_CONFLICT", "requirements_readiness", "/conflicts/0/description", True),
+            ("UPSTREAM_CONFLICT", "requirements_readiness", "/conflicts_archive/0", False),
+            ("UPSTREAM_BLOCKER", "requirements_readiness", "/blocking_conditions/0", True),
+            ("UPSTREAM_BLOCKER", "requirements_readiness", "/blocking_conditions_x/0", False),
+            ("UPSTREAM_BLOCKER", "requirements_readiness", "/missing_information_old/0", False),
+            ("UPSTREAM_BLOCKER", "requirements_readiness", "/conflicts_archive/0", False),
+            ("BOUNDARY_INFERENCE", "work_item", "/objective_history", False),
+            ("BOUNDARY_INFERENCE", "requirements_readiness", "/candidate_tests/0", True),
+            ("BOUNDARY_INFERENCE", "requirements_readiness", "/candidate_tests/0/test_id", True),
+            ("BOUNDARY_INFERENCE", "requirements_readiness", "/candidate_tests_old/0", False),
+            ("BOUNDARY_INFERENCE", "requirements_readiness", "/risks_notes/0", True),
+            ("BOUNDARY_INFERENCE", "requirements_readiness", "/risks_notes_x/0", False),
+            ("TESTABILITY_CONSTRAINT", "sources_of_record", "/sources/0", True),
+            ("TESTABILITY_CONSTRAINT", "sources_of_record", "/sources_extra/0", False),
+            ("TESTABILITY_CONSTRAINT", "work_item", "/objective_history", False),
+            ("TESTABILITY_CONSTRAINT", "requirements_readiness", "/risks_notes_x/0", False),
+        ]
+        for basis, artifact_type, pointer, qualifies in cases:
+            with self.subTest(basis=basis, pointer=pointer):
+                result = self._boundary_validate(basis, artifact_type, pointer)
+                self.assertNotIn(self.validator.INTAKE_EVIDENCE_INVALID, result.rule_ids)  # the pointer resolves, so this exercises relevance
+                self.assertEqual(not qualifies, self.validator.INTAKE_EVIDENCE_IRRELEVANT in result.rule_ids)
+        escalations = [
+            ("CONFLICTING_UPSTREAM_EVIDENCE", "/conflicts/0", True),
+            ("CONFLICTING_UPSTREAM_EVIDENCE", "/conflicts/0/description", True),
+            ("CONFLICTING_UPSTREAM_EVIDENCE", "/conflicts_archive/0", False),
+            ("REASONING_INSUFFICIENT", "/missing_information/0", True),
+            ("REASONING_INSUFFICIENT", "/blocking_conditions/0", True),
+            ("REASONING_INSUFFICIENT", "/missing_information_old/0", False),
+            ("REASONING_INSUFFICIENT", "/blocking_conditions_x/0", False),
+        ]
+        for reason, pointer, qualifies in escalations:
+            with self.subTest(escalation=reason, pointer=pointer):
+                result = self._boundary_validate(None, "requirements_readiness", pointer, escalation_reason=reason)
+                self.assertNotIn(self.validator.INTAKE_EVIDENCE_INVALID, result.rule_ids)
+                self.assertEqual(not qualifies, self.validator.INTAKE_ESCALATION_INVALID in result.rule_ids)
+
+    def test_pointer_helpers_enforce_segment_boundaries(self):
+        within, container = self.validator._pointer_within, self.validator._requirement_container
+        self.assertTrue(within("/objective", "/objective"))
+        self.assertTrue(within("/objective/text", "/objective"))
+        self.assertFalse(within("/objective_history", "/objective"))
+        self.assertTrue(within("/requirements/0", "/requirements/"))
+        self.assertFalse(within("/requirements/", "/requirements/") and within("/requirements", "/requirements/"))
+        self.assertFalse(within("/requirementsX/0", "/requirements/"))
+        self.assertEqual("/requirements/1", container("/requirements/1"))
+        self.assertEqual("/requirements/1", container("/requirements/1/text"))
+        for bad in ("/requirements/1x", "/requirements/1x/text", "/requirements/01", "/requirements/-1", "/requirements/", "/requirements", "/requirementsX/1"):
+            with self.subTest(pointer=bad):
+                self.assertIsNone(container(bad))
+
     def test_blocking_upstream_evidence_requires_needs_clarification(self):
         case = load_cases()["conflicting-rounding"]
         inputs = inputs_for(case)

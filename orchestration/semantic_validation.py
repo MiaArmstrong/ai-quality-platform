@@ -163,13 +163,13 @@ class SemanticOutputValidator:
                                 continue
                             allowed = relevance.get(str(basis), {})
                             artifact_type, pointer = str(ref.get("artifact_type")), str(ref.get("pointer"))
-                            if artifact_type not in allowed or not any(pointer == prefix or pointer.startswith(prefix) for prefix in allowed[artifact_type]):
+                            if artifact_type not in allowed or not any(self._pointer_within(pointer, prefix) for prefix in allowed[artifact_type]):
                                 findings.append(self._finding(self.INTAKE_EVIDENCE_IRRELEVANT, "qa_intake", (path,), f"Evidence path is not eligible for claim basis {basis}."))
-                            if field == "test_plan" and artifact_type == "work_item" and pointer.startswith("/requirements/"):
+                            if field == "test_plan" and artifact_type == "work_item" and self._pointer_within(pointer, "/requirements/"):
                                 expected = claim.get("scope_status")
                                 # A child-field citation (e.g. /requirements/1/text) is judged by its containing requirement.
-                                container = re.match(r"^/requirements/(?:0|[1-9][0-9]*)", pointer)
-                                container_ref = {**ref, "pointer": container.group(0)} if container else ref
+                                container = self._requirement_container(pointer)
+                                container_ref = {**ref, "pointer": container} if container else ref
                                 container_value = self._resolve_evidence_reference(container_ref, inputs, manifest)[0]
                                 actual = container_value.get("status") if isinstance(container_value, Mapping) else None
                                 if actual in {"CURRENT", "PLANNED", "UNKNOWN"} and actual != expected:
@@ -184,9 +184,9 @@ class SemanticOutputValidator:
                         findings.append(self._finding(self.INTAKE_EVIDENCE_INVALID, "qa_intake", (f"$.artifacts.qa_intake.escalation.evidence_refs[{ref_index}]",), "Evidence reference must resolve against the supplied active artifact and content hash."))
                 eligible = False
                 if reason == "CONFLICTING_UPSTREAM_EVIDENCE":
-                    eligible = any(ref.get("artifact_type") == "requirements_readiness" and str(ref.get("pointer", "")).startswith("/conflicts/") and self._resolve_evidence_reference(ref, inputs, manifest)[1] for ref in refs)
+                    eligible = any(ref.get("artifact_type") == "requirements_readiness" and self._pointer_within(str(ref.get("pointer", "")), "/conflicts/") and self._resolve_evidence_reference(ref, inputs, manifest)[1] for ref in refs)
                 elif reason == "REASONING_INSUFFICIENT":
-                    eligible = any(ref.get("artifact_type") == "requirements_readiness" and str(ref.get("pointer", "")).startswith(("/missing_information/", "/blocking_conditions/")) and self._resolve_evidence_reference(ref, inputs, manifest)[1] for ref in refs)
+                    eligible = any(ref.get("artifact_type") == "requirements_readiness" and any(self._pointer_within(str(ref.get("pointer", "")), base) for base in ("/missing_information/", "/blocking_conditions/")) and self._resolve_evidence_reference(ref, inputs, manifest)[1] for ref in refs)
                 if requested != (outcome == "escalate") or (requested and (not escalation_available or not eligible)) or (not requested and reason != "NONE"):
                     findings.append(self._finding(self.INTAKE_ESCALATION_INVALID, "qa_intake", ("$.outcome", "$.artifacts.qa_intake.escalation"), "Intake escalation requires an available higher tier and locally validated typed upstream evidence."))
 
@@ -216,6 +216,22 @@ class SemanticOutputValidator:
     @staticmethod
     def _finding(rule_id: str, artifact_type: str, field_paths: tuple[str, ...], message: str) -> SemanticValidationFinding:
         return SemanticValidationFinding(rule_id, artifact_type, field_paths, message, "ERROR", True)
+
+    @staticmethod
+    def _pointer_within(pointer: str, base: str) -> bool:
+        """True when pointer is base or a descendant of it, matching only at JSON Pointer segment boundaries.
+
+        A base ending in "/" names a collection and matches strict descendants only.
+        """
+        if base.endswith("/"):
+            return pointer.startswith(base) and len(pointer) > len(base)
+        return pointer == base or pointer.startswith(base + "/")
+
+    @staticmethod
+    def _requirement_container(pointer: str) -> str | None:
+        """Return "/requirements/<index>" for a pointer at or below one requirement, else None."""
+        match = re.fullmatch(r"(/requirements/(?:0|[1-9][0-9]*))(?:/.*)?", pointer, flags=re.DOTALL)
+        return match.group(1) if match else None
 
     @staticmethod
     def _resolve_evidence_reference(ref: Mapping[str, Any], inputs: Mapping[str, Any], manifest: Mapping[str, str]) -> tuple[Any, bool]:
