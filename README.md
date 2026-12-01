@@ -141,8 +141,8 @@ The validation stack includes:
 - adversarial review and targeted negative tests;
 - an optional, explicitly enabled real-provider smoke test.
 
-On `main`, the offline suite currently runs **107 tests** (0 skipped). Real-provider
-tests are opt-in and are not part of ordinary offline validation.
+The offline suite is deterministic and needs no credentials. Real-provider tests
+are opt-in and are not part of ordinary offline validation.
 
 ### CI contract
 
@@ -154,20 +154,31 @@ It installs `requirements-dev.txt` only, then runs:
 ```text
 python tools/validate_contracts.py
 python -m compileall -q orchestration tools tests
-python tools/run_offline_tests.py --min-tests 107
+python tools/run_offline_tests.py --min-tests $MIN_TESTS --results-file <runner temp>/offline-test-results.json
+python tools/run_offline_tests.py --min-tests $MIN_TESTS --check-results <runner temp>/offline-test-results.json
 ```
 
-`tools/run_offline_tests.py` runs the same discovery as
-`python -m unittest discover -s tests -v`, prints
-`TEST SUMMARY: ran=N skipped=N failed=N errored=N`, lists each skipped test with
-its reason, and exits non-zero on any failure or when fewer than `--min-tests`
-tests ran, so broken discovery cannot produce a green run. The threshold is a
-floor: when tests are added or removed, update `MIN_TESTS` in
-`.github/workflows/ci.yml` to the new `ran=` count. Skips are reported, not
-forbidden; review the skip list for any required offline test.
+`tools/run_offline_tests.py` uses the same discovery as
+`python -m unittest discover -s tests -v`, prints one line
+`TEST SUMMARY: ran=N executed=N skipped=N expected_failures=N unexpected_successes=N failed=N errored=N`,
+and lists each skipped test with its reason. It fails if any test fails or errors,
+or if fewer than `MIN_TESTS` tests were **executed** (`executed = ran - skipped -
+expected_failures`), so skipped or expected-failure tests cannot satisfy the
+floor. It writes a results file only after the run completes; the separate
+"Verify test run completed" step fails if that file is missing, records a failed
+run, or records fewer executed tests than the floor, which catches a test process
+that exits early (for example `os._exit(0)`). Skips are reported, not forbidden;
+review the skip list for any required offline test.
+
+`MIN_TESTS` is defined once, in the job `env` of `.github/workflows/ci.yml`. It is
+a floor, not an exact count: when tests are added or removed, set it to the new
+`executed=` value (the run prints a `NOTE` when the floor is lower than the
+executed count).
 
 Making `offline-validation` a required status check in the "Protect main" ruleset
-is an owner action performed after the workflow has run once.
+is an owner action performed after the workflow has run once. Hosted mutation
+runs for this workflow are recorded in the pull request that introduces it, once
+they exist.
 
 ## Repository structure
 

@@ -11,23 +11,30 @@ IDs or transitions.
 
 Deterministic mocks test workflow transitions, authorization, gates, persistence,
 routing, provider adaptation, canonical and semantic validation, repair,
-redaction, and crash recovery without provider network calls. `main` currently
-runs 107 offline tests with 0 skipped.
+redaction, and crash recovery without provider network calls.
 
 ## Continuous integration
 
 The `offline-validation` job (`.github/workflows/ci.yml`) runs on pull requests
 and pushes to `main` on Ubuntu with Python 3.13, `contents: read`, no secrets,
 and only `requirements-dev.txt` installed. Steps: contract validation,
-`compileall -q orchestration tools tests`, then `tools/run_offline_tests.py`,
-which performs unittest discovery, prints ran/skipped/failed/errored counts and
-each skip reason, and fails if any test fails or fewer than `MIN_TESTS` tests
-ran (guard against a vacuous green from broken discovery). `MIN_TESTS` is a
-floor set in the workflow; update it to the new `ran=` count when tests are
-added or removed. Real-provider tests stay opt-in and never run in CI. Marking
-the job as a required check in the "Protect main" ruleset is an owner action.
-Mutation verification (failing test, malformed contract, syntax error, zero
-tests) is recorded in the introducing pull request.
+`compileall -q orchestration tools tests`, `tools/run_offline_tests.py`, and a
+separate verification step.
+
+The test helper performs unittest discovery and prints one
+`TEST SUMMARY` line (ran, executed, skipped, expected failures, unexpected
+successes, failed, errored) plus each skip reason. `executed = ran - skipped -
+expected_failures`. It fails on any failure or error, or when executed tests are
+below `MIN_TESTS`, so all-skipped or expected-failure-only runs cannot pass. It
+writes a results file only after a completed run; the verification step fails if
+the file is missing, unsuccessful, or below the floor, which catches a test
+process that exits early. Skips are reported but do not fail the job.
+
+`MIN_TESTS` is a floor defined once in the job `env` of `ci.yml`; raise it to the
+new `executed=` value when tests are added or removed. Real-provider tests stay
+opt-in and never run in CI. Marking the job as a required check in the "Protect
+main" ruleset is an owner action. Mutation verification on GitHub-hosted runners
+is recorded in the introducing pull request once those runs exist.
 
 ## Provider smoke testing
 
