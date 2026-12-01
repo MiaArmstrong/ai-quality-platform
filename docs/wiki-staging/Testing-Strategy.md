@@ -18,7 +18,10 @@ redaction, and crash recovery without provider network calls.
 The `offline-validation` job (`.github/workflows/ci.yml`) runs on pull requests
 and pushes to `main` on Ubuntu with Python 3.13, `contents: read`, no secrets,
 and only `requirements-dev.txt` installed. Steps: contract validation,
-`compileall -q orchestration tools tests`, `tools/run_offline_tests.py`, and a
+a forbidden-tracked-paths guard (`tools/check_forbidden_paths.py`: fails if
+`git ls-files` includes `.portfolio-review/` at any depth or `.env`-style files
+other than `.env.example`/`.env.template`; the guard's pattern list lives only in that
+script; matching is case-insensitive), `compileall -q orchestration tools tests`, `tools/run_offline_tests.py`, and a
 separate verification step.
 
 The test helper performs unittest discovery and prints one
