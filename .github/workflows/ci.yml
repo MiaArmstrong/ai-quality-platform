@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  offline-validation:
+    name: offline-validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install dev requirements
+        run: python -m pip install -r requirements-dev.txt
+      - name: Validate contracts
+        run: python tools/validate_contracts.py
+      - name: Compile check
+        run: python -m compileall -q orchestration tools tests
+      - name: Offline tests (fails if fewer than MIN_TESTS run)
+        env:
+          # Floor, not an exact count. Raise it when tests are added; see README "Testing".
+          MIN_TESTS: "107"
+        run: python tools/run_offline_tests.py --min-tests "$MIN_TESTS"

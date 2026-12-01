@@ -141,8 +141,33 @@ The validation stack includes:
 - adversarial review and targeted negative tests;
 - an optional, explicitly enabled real-provider smoke test.
 
-This feature branch passes **101 offline tests**. Real-provider tests are opt-in
-and are not part of ordinary offline validation.
+On `main`, the offline suite currently runs **107 tests** (0 skipped). Real-provider
+tests are opt-in and are not part of ordinary offline validation.
+
+### CI contract
+
+`.github/workflows/ci.yml` runs one job, `offline-validation`, on every pull
+request and on pushes to `main` (Python 3.13, Ubuntu, `contents: read`, no
+secrets, no provider requirements, no `OPENAI_API_KEY` or `AQP_*` variables).
+It installs `requirements-dev.txt` only, then runs:
+
+```text
+python tools/validate_contracts.py
+python -m compileall -q orchestration tools tests
+python tools/run_offline_tests.py --min-tests 107
+```
+
+`tools/run_offline_tests.py` runs the same discovery as
+`python -m unittest discover -s tests -v`, prints
+`TEST SUMMARY: ran=N skipped=N failed=N errored=N`, lists each skipped test with
+its reason, and exits non-zero on any failure or when fewer than `--min-tests`
+tests ran, so broken discovery cannot produce a green run. The threshold is a
+floor: when tests are added or removed, update `MIN_TESTS` in
+`.github/workflows/ci.yml` to the new `ran=` count. Skips are reported, not
+forbidden; review the skip list for any required offline test.
+
+Making `offline-validation` a required status check in the "Protect main" ruleset
+is an owner action performed after the workflow has run once.
 
 ## Repository structure
 
