@@ -83,7 +83,7 @@ class OpenAIProviderConfig:
                 raise ProviderConfigurationError(f"{name} must be a positive integer")
             return value
         service_tier_name = provider_contract.get("service_tier_env")
-        service_tier = env.get(service_tier_name) if service_tier_name else None
+        service_tier = (env.get(service_tier_name) or None) if service_tier_name else None
         return cls(api_key, models, pricing, positive_integer("max_output_tokens_env"), positive_integer("max_input_tokens_env"), service_tier)
 
     def resolve_model(self, tier: str) -> str:

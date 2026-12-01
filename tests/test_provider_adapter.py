@@ -112,6 +112,7 @@ class ProviderConfigTests(unittest.TestCase):
         configured = OpenAIProviderConfig.from_environment(self.contract, {**base, "AQP_OPENAI_SERVICE_TIER": "default", "AQP_OPENAI_PRICING_JSON": "{}"})
         self.assertEqual("default", configured.service_tier)
         self.assertIsNone(OpenAIProviderConfig.from_environment(self.contract, base).service_tier)
+        self.assertIsNone(OpenAIProviderConfig.from_environment(self.contract, {**base, "AQP_OPENAI_SERVICE_TIER": ""}).service_tier)
 
 
 class ContextCompilerTests(unittest.TestCase):
@@ -184,10 +185,10 @@ class OpenAIProviderTests(unittest.TestCase):
 
     def test_configured_service_tier_is_sent_without_tools_and_preserves_store_false(self):
         responses = FakeResponses([json.dumps(artifact_payload())])
-        config = OpenAIProviderConfig("synthetic", {"high_reasoning": "configured-model"}, service_tier="default")
+        config = OpenAIProviderConfig("synthetic", {"high_reasoning": "configured-model"}, service_tier="flex")
         provider = OpenAIProvider(config, SimpleNamespace(responses=responses))
         provider.execute(self.request())
-        self.assertEqual("default", responses.calls[0]["service_tier"])
+        self.assertEqual("flex", responses.calls[0]["service_tier"])
         self.assertIs(False, responses.calls[0]["store"])
         self.assertNotIn("tools", responses.calls[0])
 
