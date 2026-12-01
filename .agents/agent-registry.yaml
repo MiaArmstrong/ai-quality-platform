@@ -119,7 +119,7 @@ agents:
       - "release-testing"
     escalation_tier: null
     capability_policy:
-      allowed: ["repo.read", "artifacts.read", "artifacts.write", "knowledge.read", "wiki.read", "external.read", "vcs.read", "workflow.control"]
+      allowed: ["repo.read", "bogus.capability", "artifacts.read", "artifacts.write", "knowledge.read", "wiki.read", "external.read", "vcs.read", "workflow.control"]
       denied: ["repo.write", "repo.execute", "tests.run"]
       gated:
         - {capability: "external.write", gate_type: "release_approval"}
