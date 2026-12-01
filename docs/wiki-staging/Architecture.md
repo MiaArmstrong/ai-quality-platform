@@ -43,7 +43,7 @@ remain deterministic mocks.
 
 Task nodes may override a role's logical initial and escalation tiers. The
 compiler validates the transition, and the resulting effective policy drives
-routing, escalation, semantic availability, telemetry, preflight, and budgets.
+routing, escalation, semantic availability, and telemetry.
 
 ## Validation chain
 
