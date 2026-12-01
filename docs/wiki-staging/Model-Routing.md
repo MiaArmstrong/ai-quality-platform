@@ -18,6 +18,13 @@ valid. Escalation must move to a genuinely higher tier and is finite; a request
 at the highest available tier becomes structured insufficient evidence rather
 than an endless retry.
 
+Task nodes may define a provider-neutral routing override. When present, its
+initial and escalation tiers are authoritative for runtime routing, semantic
+escalation availability, telemetry, preflight, and call budgeting. Role defaults
+remain the fallback. The offline `qa-three-tier-demo` design uses this mechanism
+for bounded Intake Analyst routing from `economy` to at most `standard`; no real
+economy-tier execution has been authorized or demonstrated yet.
+
 ## Telemetry
 
 Routing records include workflow, task, role, requested and selected tiers,
