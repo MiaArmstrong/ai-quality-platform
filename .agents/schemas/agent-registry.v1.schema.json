@@ -31,6 +31,7 @@
           "adapter": {"type": "string", "minLength": 1},
           "api_key_env": {"type": "string", "minLength": 1},
           "pricing_env": {"type": "string", "minLength": 1},
+          "service_tier_env": {"type": "string", "minLength": 1},
           "max_output_tokens_env": {"type": "string", "minLength": 1},
           "max_input_tokens_env": {"type": "string", "minLength": 1},
           "model_env": {"type": "object", "required": ["economy", "standard", "high_reasoning"], "additionalProperties": {"type": "string", "minLength": 1}}
