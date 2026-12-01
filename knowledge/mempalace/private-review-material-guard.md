@@ -1,6 +1,6 @@
 # Private review material kept out of the repository
 
-**Status:** validated  
+**Status:** validated
 **Last reviewed:** 2026-11-30
 
 ## Observation
