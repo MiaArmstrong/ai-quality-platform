@@ -126,6 +126,14 @@ class IntakeSemanticRuleTests(unittest.TestCase):
         result = self.validator.validate(role_id="intake_analyst", outcome="success", artifacts={"qa_intake": artifact}, escalation_available=True, input_artifacts=inputs, input_evidence_manifest=manifest_for(inputs))
         self.assertIn(self.validator.INTAKE_IMPLEMENTATION_STATUS, result.rule_ids)
 
+    def test_blocking_upstream_evidence_requires_needs_clarification(self):
+        case = load_cases()["conflicting-rounding"]
+        inputs = inputs_for(case)
+        artifact = valid_intake(case)
+        self.assertEqual("READY_FOR_QA", artifact["classification"])
+        result = self.validator.validate(role_id="intake_analyst", outcome="success", artifacts={"qa_intake": artifact}, escalation_available=True, input_artifacts=inputs, input_evidence_manifest=manifest_for(inputs))
+        self.assertIn(self.validator.INTAKE_CLASSIFICATION_CONFLICT, result.rule_ids)
+
     def test_provider_written_escalation_without_typed_support_is_rejected(self):
         artifact = valid_intake(self.case)
         artifact["escalation"] = {"requested": True, "reason_code": "REASONING_INSUFFICIENT", "evidence_refs": [ref(self.inputs, "work_item", "/objective")]}
