@@ -180,6 +180,24 @@ class NodeRoutingRuntimeTests(unittest.TestCase):
             [tuple(r) for r in self.store.connection.execute("SELECT requested_tier,selected_tier,transition FROM routing_events WHERE run_id=? AND task_id='design' ORDER BY id", (run_id,))],
         )
 
+    def test_task_context_contains_active_input_evidence_manifest(self):
+        class CapturingExecutor(MockRoleExecutor):
+            def __init__(self):
+                super().__init__()
+                self.contexts = []
+
+            def execute(self, **kwargs):
+                self.contexts.append(copy.deepcopy(kwargs["task_context"]))
+                return super().execute(**kwargs)
+
+        executor = CapturingExecutor()
+        engine = OrchestrationEngine(compile_system(ROOT), self.store, executor)
+        engine.start({"id": "EVIDENCE-1"})
+        manifest = executor.contexts[0]["workflow_context"]["input_evidence_manifest"]
+        self.assertEqual(["work_item"], [item["artifact_type"] for item in manifest])
+        self.assertEqual({"artifact_type", "content_hash"}, set(manifest[0]))
+        self.assertEqual(64, len(manifest[0]["content_hash"]))
+
 
 if __name__ == "__main__":
     unittest.main()

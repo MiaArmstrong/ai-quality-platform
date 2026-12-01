@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from jsonschema import Draft202012Validator
+
+from orchestration.compiler import compile_system, load_json
+from orchestration.context import ContextCompiler
+from orchestration.provider_executor import ProviderRoleExecutor, RoleDispatchExecutor
+from orchestration.providers.base import ExecutionResult, ExecutionTelemetry
+from orchestration.runtime import MockRoleExecutor, OrchestrationEngine, SQLiteEventStore
+from orchestration.semantic_validation import SemanticOutputValidator
+from qa_intake_support import (
+    inputs_for,
+    load_fixture_cases as load_cases,
+    manifest_for,
+    ref,
+    valid_intake,
+    verifier_result,
+)
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class OfflineThreeTierProvider:
+    provider_id = "offline-synthetic"
+
+    def __init__(self, case):
+        self.case = case
+        self.tiers = []
+        self.config = SimpleNamespace(resolve_model=lambda tier: f"offline-{tier}")
+
+    def execute(self, request):
+        self.tiers.append((request.role_id, request.model_tier))
+        if request.role_id == "requirements_analyst":
+            artifacts = {"requirements_readiness": self.case["readiness"], "sources_of_record": self.case["sources"]}
+        elif request.role_id == "intake_analyst":
+            artifacts = {"qa_intake": valid_intake(self.case)}
+        else:
+            artifacts = {"verifier_result": verifier_result()}
+        telemetry = ExecutionTelemetry(self.provider_id, f"offline-{request.model_tier}", 0, request.attempt, 0, 0, 0, 0.0)
+        return ExecutionResult("success", "offline_fixture", artifacts, telemetry)
+
+
+class DirectInvalidIntakeExecutor(MockRoleExecutor):
+    """Exercises the runtime boundary without the provider adapter's validator."""
+
+    def __init__(self, case):
+        super().__init__()
+        self.case = case
+
+    def execute(self, **kwargs):
+        if kwargs["role_id"] == "requirements_analyst":
+            return {"outcome": "success", "reason_code": "offline_fixture", "artifacts": {"requirements_readiness": self.case["readiness"], "sources_of_record": self.case["sources"]}}
+        if kwargs["role_id"] == "intake_analyst":
+            return {"outcome": "success", "reason_code": "invalid_fixture", "artifacts": {"qa_intake": {"summary": "missing v2 fields"}}}
+        return super().execute(**kwargs)
+
+
+class RepairThenEscalateIntakeExecutor(DirectInvalidIntakeExecutor):
+    def execute(self, **kwargs):
+        if kwargs["role_id"] != "intake_analyst":
+            return super().execute(**kwargs)
+        if kwargs["attempt"] == 1:
+            return {"outcome": "failure", "reason_code": "schema_validation_failed", "artifacts": {}, "raw_output": "{}", "validation_errors": ["offline mutation"]}
+        inputs = inputs_for(self.case)
+        artifact = valid_intake(self.case)
+        conflict_ref = ref(inputs, "requirements_readiness", "/conflicts/0")
+        artifact["classification"] = "NEEDS_CLARIFICATION"
+        artifact["testability_concerns"] = [{"concern_id": "rounding", "description": "Conflict blocks expectations.", "blocking": True, "basis": "UPSTREAM_CONFLICT", "evidence_refs": [conflict_ref]}]
+        artifact["escalation"] = {"requested": True, "reason_code": "CONFLICTING_UPSTREAM_EVIDENCE", "evidence_refs": [conflict_ref]}
+        return {"outcome": "escalate", "reason_code": "conflict", "artifacts": {"qa_intake": artifact}}
+
+
+class QAIntakeContractMigrationTests(unittest.TestCase):
+    def test_v1_provenance_is_preserved_and_registry_uses_v2(self):
+        v1 = load_json(ROOT / ".agents/artifact-contracts.v1.json")
+        v2 = load_json(ROOT / ".agents/artifact-contracts.v2.json")
+        self.assertEqual("artifact-contracts/v1", v1["schema_version"])
+        self.assertEqual("artifact-contracts/v2", v2["schema_version"])
+        self.assertEqual(".agents/artifact-contracts.v2.json", compile_system(ROOT).registry["artifact_contracts_file"])
+        old = {"summary": "old", "classification": "READY_FOR_QA", "test_plan": [{"test_id": "t", "description": "d", "expected_result": "e"}], "risks": [], "sources_used": ["work_item"]}
+        self.assertFalse(list(Draft202012Validator(v1["contracts"]["qa_intake"]).iter_errors(old)))
+        self.assertTrue(list(Draft202012Validator(v2["contracts"]["qa_intake"]).iter_errors(old)))
+
+    def test_enriched_fixture_is_canonical(self):
+        case = load_cases()["explicit-calculator"]
+        artifact = valid_intake(case)
+        self.assertFalse(list(Draft202012Validator(compile_system(ROOT).artifact_contracts["qa_intake"]).iter_errors(artifact)))
+
+
+class IntakeSemanticRuleTests(unittest.TestCase):
+    def setUp(self):
+        self.validator = SemanticOutputValidator()
+        self.case = load_cases()["explicit-calculator"]
+        self.inputs = inputs_for(self.case)
+        self.manifest = manifest_for(self.inputs)
+
+    def validate(self, intake, outcome="success", escalation=True):
+        return self.validator.validate(role_id="intake_analyst", outcome=outcome, artifacts={"qa_intake": intake}, escalation_available=escalation, input_artifacts=self.inputs, input_evidence_manifest=self.manifest)
+
+    def test_valid_typed_intake_passes(self):
+        self.assertEqual("VALID", self.validate(valid_intake(self.case)).status)
+
+    def test_pointer_must_match_active_hash_and_relevant_basis(self):
+        wrong_hash = valid_intake(self.case)
+        wrong_hash["test_plan"][0]["evidence_refs"][0]["content_hash"] = "0" * 64
+        self.assertIn(self.validator.INTAKE_EVIDENCE_INVALID, self.validate(wrong_hash).rule_ids)
+        unrelated = valid_intake(self.case)
+        unrelated["test_plan"][0]["basis"] = "UPSTREAM_GAP"
+        self.assertIn(self.validator.INTAKE_EVIDENCE_IRRELEVANT, self.validate(unrelated).rule_ids)
+        whole_artifact = valid_intake(self.case)
+        whole_artifact["test_plan"][0]["evidence_refs"] = [ref(self.inputs, "work_item", "")]
+        self.assertIn(self.validator.INTAKE_EVIDENCE_IRRELEVANT, self.validate(whole_artifact).rule_ids)
+
+    def test_planned_behavior_cannot_be_claimed_current(self):
+        case = load_cases()["planned-vs-implemented"]
+        inputs = inputs_for(case)
+        artifact = valid_intake(case)
+        artifact["test_plan"][0].update({"basis": "IMPLEMENTATION_STATUS", "scope_status": "CURRENT", "evidence_refs": [ref(inputs, "work_item", "/requirements/1")]})
+        result = self.validator.validate(role_id="intake_analyst", outcome="success", artifacts={"qa_intake": artifact}, escalation_available=True, input_artifacts=inputs, input_evidence_manifest=manifest_for(inputs))
+        self.assertIn(self.validator.INTAKE_IMPLEMENTATION_STATUS, result.rule_ids)
+
+    def test_provider_written_escalation_without_typed_support_is_rejected(self):
+        artifact = valid_intake(self.case)
+        artifact["escalation"] = {"requested": True, "reason_code": "REASONING_INSUFFICIENT", "evidence_refs": [ref(self.inputs, "work_item", "/objective")]}
+        self.assertIn(self.validator.INTAKE_ESCALATION_INVALID, self.validate(artifact, outcome="escalate").rule_ids)
+
+    def test_conflict_evidence_authorizes_one_available_escalation(self):
+        case = load_cases()["conflicting-rounding"]
+        inputs = inputs_for(case)
+        conflict_ref = ref(inputs, "requirements_readiness", "/conflicts/0")
+        artifact = valid_intake(case)
+        artifact["classification"] = "NEEDS_CLARIFICATION"
+        artifact["testability_concerns"] = [{"concern_id": "rounding", "description": "Conflict blocks test expectations.", "blocking": True, "basis": "UPSTREAM_CONFLICT", "evidence_refs": [conflict_ref]}]
+        artifact["escalation"] = {"requested": True, "reason_code": "CONFLICTING_UPSTREAM_EVIDENCE", "evidence_refs": [conflict_ref]}
+        result = self.validator.validate(role_id="intake_analyst", outcome="escalate", artifacts={"qa_intake": artifact}, escalation_available=True, input_artifacts=inputs, input_evidence_manifest=manifest_for(inputs))
+        self.assertEqual("VALID", result.status)
+        unavailable = self.validator.validate(role_id="intake_analyst", outcome="escalate", artifacts={"qa_intake": artifact}, escalation_available=False, input_artifacts=inputs, input_evidence_manifest=manifest_for(inputs))
+        self.assertIn(self.validator.INTAKE_ESCALATION_INVALID, unavailable.rule_ids)
+
+
+class ThreeTierWorkflowIntegrationTests(unittest.TestCase):
+    def test_provider_backed_intake_uses_economy_and_stops_at_pending_gate(self):
+        case = load_cases()["explicit-calculator"]
+        compiled = compile_system(ROOT)
+        provider = OfflineThreeTierProvider(case)
+        provider_executor = ProviderRoleExecutor(ContextCompiler(ROOT, compiled), provider)
+        dispatch = RoleDispatchExecutor(provider_executor, MockRoleExecutor(), {"requirements_analyst", "intake_analyst", "adversarial_verifier"})
+        with tempfile.TemporaryDirectory() as directory:
+            store = SQLiteEventStore(Path(directory) / "runtime.db")
+            try:
+                engine = OrchestrationEngine(compiled, store, dispatch, workflow_id="qa-three-tier-demo")
+                run_id = engine.start(case["work_item"])
+                run = store.run(run_id)
+                gate = store.connection.execute("SELECT status FROM gates WHERE run_id=?", (run_id,)).fetchone()
+                self.assertEqual(("qa_signoff", "AWAITING_HUMAN"), (run["current_node"], run["state"]))
+                self.assertEqual("pending", gate[0])
+                self.assertEqual(
+                    [("requirements_analyst", "standard"), ("intake_analyst", "economy"), ("adversarial_verifier", "high_reasoning")],
+                    provider.tiers,
+                )
+                intake = store.connection.execute(
+                    "SELECT content_json FROM artifacts WHERE run_id=? AND artifact_type='qa_intake' AND active=1",
+                    (run_id,),
+                ).fetchone()
+                self.assertEqual("qa-intake/v2", json.loads(intake[0])["contract_version"])
+            finally:
+                store.close()
+
+    def test_runtime_rejects_noncanonical_intake_even_without_provider_adapter(self):
+        case = load_cases()["explicit-calculator"]
+        with tempfile.TemporaryDirectory() as directory:
+            store = SQLiteEventStore(Path(directory) / "runtime.db")
+            try:
+                engine = OrchestrationEngine(compile_system(ROOT), store, DirectInvalidIntakeExecutor(case), workflow_id="qa-three-tier-demo")
+                run_id = engine.start(case["work_item"])
+                self.assertEqual("FAILED", store.run(run_id)["state"])
+                self.assertIsNone(store.connection.execute("SELECT 1 FROM artifacts WHERE run_id=? AND artifact_type='qa_intake'", (run_id,)).fetchone())
+            finally:
+                store.close()
+
+    def test_repaired_intake_cannot_escalate_to_standard(self):
+        case = load_cases()["conflicting-rounding"]
+        with tempfile.TemporaryDirectory() as directory:
+            store = SQLiteEventStore(Path(directory) / "runtime.db")
+            try:
+                engine = OrchestrationEngine(compile_system(ROOT), store, RepairThenEscalateIntakeExecutor(case), workflow_id="qa-three-tier-demo")
+                run_id = engine.start(case["work_item"])
+                self.assertEqual("FAILED", store.run(run_id)["state"])
+                tiers = [row[0] for row in store.connection.execute("SELECT tier FROM task_attempts WHERE run_id=? AND node_id='qa_intake' ORDER BY attempt", (run_id,))]
+                self.assertEqual(["economy", "economy"], tiers)
+                reason = store.connection.execute("SELECT outcome FROM task_attempts WHERE run_id=? AND node_id='qa_intake' ORDER BY attempt DESC LIMIT 1", (run_id,)).fetchone()[0]
+                self.assertEqual("repaired_escalation_forbidden", reason)
+            finally:
+                store.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

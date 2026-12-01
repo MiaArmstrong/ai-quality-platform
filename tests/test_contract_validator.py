@@ -34,7 +34,7 @@ class ContractValidatorTests(unittest.TestCase):
         self.assertEqual([], validate_repository(ROOT))
 
     def test_verifier_contract_aliases_cannot_drift(self):
-        contracts = load_json(ROOT / ".agents/artifact-contracts.v1.json")["contracts"]
+        contracts = load_json(ROOT / self.registry["artifact_contracts_file"])["contracts"]
         changed = copy.deepcopy(contracts)
         changed["adversarial_review"]["properties"]["summary"]["minLength"] = 2
         self.assertTrue(_verifier_contract_drift_errors(changed))

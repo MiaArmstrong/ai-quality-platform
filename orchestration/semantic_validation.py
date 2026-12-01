@@ -63,6 +63,12 @@ class SemanticOutputValidator:
     VERIFIER_SUPPORTED_CRITICAL = "verifier_supported_with_critical_concern/v1"
     VERIFIER_INSUFFICIENT_EMPTY = "verifier_insufficient_without_gap/v1"
     VERIFIER_CONCERNS_EMPTY = "verifier_concerns_without_concern/v1"
+    INTAKE_CLASSIFICATION_CONFLICT = "qa_intake_classification_conflict/v2"
+    INTAKE_BLOCKING_CONFLICT = "qa_intake_blocking_claim_conflict/v2"
+    INTAKE_EVIDENCE_INVALID = "qa_intake_evidence_reference_invalid/v2"
+    INTAKE_EVIDENCE_IRRELEVANT = "qa_intake_evidence_reference_irrelevant/v2"
+    INTAKE_IMPLEMENTATION_STATUS = "qa_intake_implementation_status_conflict/v2"
+    INTAKE_ESCALATION_INVALID = "qa_intake_escalation_not_locally_authorized/v2"
 
     def validate(
         self,
@@ -71,6 +77,8 @@ class SemanticOutputValidator:
         outcome: str,
         artifacts: Mapping[str, Any],
         escalation_available: bool,
+        input_artifacts: Mapping[str, Any] | None = None,
+        input_evidence_manifest: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]] = (),
     ) -> SemanticValidationResult:
         findings: list[SemanticValidationFinding] = []
         if role_id == "architect":
@@ -111,6 +119,69 @@ class SemanticOutputValidator:
                 if verdict == "NEEDS_INFO" and not meaningful_gaps:
                     findings.append(self._finding(self.REQUIREMENTS_NEEDS_INFO_EMPTY, "requirements_readiness", ("$.artifacts.requirements_readiness.verdict", "$.artifacts.requirements_readiness.missing_information"), "NEEDS_INFO requires at least one unresolved information gap."))
 
+        if role_id == "intake_analyst":
+            intake = artifacts.get("qa_intake")
+            if isinstance(intake, Mapping) and intake.get("contract_version") == "qa-intake/v2":
+                inputs = input_artifacts or {}
+                readiness = inputs.get("requirements_readiness", {})
+                manifest = {str(item.get("artifact_type")): str(item.get("content_hash")) for item in input_evidence_manifest if isinstance(item, Mapping)}
+                blocking_upstream = (
+                    readiness.get("verdict") in {"NEEDS_INFO", "BLOCKED"}
+                    or any(item.get("blocks_readiness") is True for item in readiness.get("missing_information", ()) if isinstance(item, Mapping))
+                    or any(item.get("blocks_readiness") is True for item in readiness.get("conflicts", ()) if isinstance(item, Mapping))
+                    or bool(readiness.get("blocking_conditions"))
+                )
+                blocking_intake = any(item.get("blocking") is True for field in ("risks", "dependencies", "testability_concerns") for item in intake.get(field, ()) if isinstance(item, Mapping))
+                if blocking_upstream and intake.get("classification") != "NEEDS_CLARIFICATION":
+                    findings.append(self._finding(self.INTAKE_CLASSIFICATION_CONFLICT, "qa_intake", ("$.artifacts.qa_intake.classification", "$.inputs.requirements_readiness.verdict"), "Blocking or unresolved upstream readiness evidence requires NEEDS_CLARIFICATION."))
+                if intake.get("classification") == "READY_FOR_QA" and blocking_intake:
+                    findings.append(self._finding(self.INTAKE_BLOCKING_CONFLICT, "qa_intake", ("$.artifacts.qa_intake.classification",), "READY_FOR_QA cannot contain a blocking intake claim."))
+                if intake.get("classification") == "NEEDS_CLARIFICATION" and not blocking_intake:
+                    findings.append(self._finding(self.INTAKE_BLOCKING_CONFLICT, "qa_intake", ("$.artifacts.qa_intake.classification",), "NEEDS_CLARIFICATION requires a concrete blocking intake claim."))
+
+                claim_fields = ("test_plan", "risks", "dependencies", "testability_concerns", "automation_considerations")
+                relevance = {
+                    "EXPLICIT_REQUIREMENT": {"work_item": ("/objective", "/requirements/")},
+                    "UPSTREAM_GAP": {"requirements_readiness": ("/missing_information/",)},
+                    "UPSTREAM_CONFLICT": {"requirements_readiness": ("/conflicts/",)},
+                    "UPSTREAM_BLOCKER": {"requirements_readiness": ("/blocking_conditions/", "/missing_information/", "/conflicts/")},
+                    "BOUNDARY_INFERENCE": {"work_item": ("/objective", "/requirements/"), "requirements_readiness": ("/candidate_tests/", "/risks_notes/")},
+                    "IMPLEMENTATION_STATUS": {"work_item": ("/requirements/",)},
+                    "TESTABILITY_CONSTRAINT": {"work_item": ("/objective", "/requirements/"), "requirements_readiness": ("/missing_information/", "/conflicts/", "/blocking_conditions/", "/risks_notes/"), "sources_of_record": ("/sources/",)},
+                }
+                for field in claim_fields:
+                    for index, claim in enumerate(intake.get(field, ())):
+                        if not isinstance(claim, Mapping):
+                            continue
+                        basis = claim.get("basis")
+                        for ref_index, ref in enumerate(claim.get("evidence_refs", ())):
+                            path = f"$.artifacts.qa_intake.{field}[{index}].evidence_refs[{ref_index}]"
+                            resolved, valid = self._resolve_evidence_reference(ref, inputs, manifest)
+                            if not valid:
+                                findings.append(self._finding(self.INTAKE_EVIDENCE_INVALID, "qa_intake", (path,), "Evidence reference must resolve against the supplied active artifact and content hash."))
+                                continue
+                            allowed = relevance.get(str(basis), {})
+                            artifact_type, pointer = str(ref.get("artifact_type")), str(ref.get("pointer"))
+                            if artifact_type not in allowed or not any(pointer == prefix or pointer.startswith(prefix) for prefix in allowed[artifact_type]):
+                                findings.append(self._finding(self.INTAKE_EVIDENCE_IRRELEVANT, "qa_intake", (path,), f"Evidence path is not eligible for claim basis {basis}."))
+                            if field == "test_plan" and artifact_type == "work_item" and pointer.startswith("/requirements/"):
+                                expected = claim.get("scope_status")
+                                actual = resolved.get("status") if isinstance(resolved, Mapping) else None
+                                if actual in {"CURRENT", "PLANNED"} and actual != expected:
+                                    findings.append(self._finding(self.INTAKE_IMPLEMENTATION_STATUS, "qa_intake", (path, f"$.artifacts.qa_intake.{field}[{index}].scope_status"), "Implementation-status claim contradicts the typed upstream requirement status."))
+
+                escalation = intake.get("escalation", {})
+                requested = escalation.get("requested") is True
+                reason = escalation.get("reason_code")
+                refs = tuple(ref for ref in escalation.get("evidence_refs", ()) if isinstance(ref, Mapping))
+                eligible = False
+                if reason == "CONFLICTING_UPSTREAM_EVIDENCE":
+                    eligible = any(ref.get("artifact_type") == "requirements_readiness" and str(ref.get("pointer", "")).startswith("/conflicts/") and self._resolve_evidence_reference(ref, inputs, manifest)[1] for ref in refs)
+                elif reason == "REASONING_INSUFFICIENT":
+                    eligible = any(ref.get("artifact_type") == "requirements_readiness" and str(ref.get("pointer", "")).startswith(("/missing_information/", "/blocking_conditions/")) and self._resolve_evidence_reference(ref, inputs, manifest)[1] for ref in refs)
+                if requested != (outcome == "escalate") or (requested and (not escalation_available or not eligible)) or (not requested and reason != "NONE"):
+                    findings.append(self._finding(self.INTAKE_ESCALATION_INVALID, "qa_intake", ("$.outcome", "$.artifacts.qa_intake.escalation"), "Intake escalation requires an available higher tier and locally validated typed upstream evidence."))
+
         if role_id == "adversarial_verifier":
             review = artifacts.get("verifier_result") or artifacts.get("adversarial_review")
             review_type = "verifier_result" if "verifier_result" in artifacts else "adversarial_review"
@@ -137,3 +208,27 @@ class SemanticOutputValidator:
     @staticmethod
     def _finding(rule_id: str, artifact_type: str, field_paths: tuple[str, ...], message: str) -> SemanticValidationFinding:
         return SemanticValidationFinding(rule_id, artifact_type, field_paths, message, "ERROR", True)
+
+    @staticmethod
+    def _resolve_evidence_reference(ref: Mapping[str, Any], inputs: Mapping[str, Any], manifest: Mapping[str, str]) -> tuple[Any, bool]:
+        artifact_type = str(ref.get("artifact_type", ""))
+        pointer = str(ref.get("pointer", ""))
+        if artifact_type not in inputs or manifest.get(artifact_type) != ref.get("content_hash"):
+            return None, False
+        value: Any = inputs[artifact_type]
+        if pointer == "":
+            return value, True
+        if not pointer.startswith("/"):
+            return None, False
+        try:
+            for raw in pointer[1:].split("/"):
+                token = raw.replace("~1", "/").replace("~0", "~")
+                if isinstance(value, Mapping):
+                    value = value[token]
+                elif isinstance(value, (list, tuple)):
+                    value = value[int(token)]
+                else:
+                    return None, False
+        except (KeyError, IndexError, ValueError, TypeError):
+            return None, False
+        return value, True

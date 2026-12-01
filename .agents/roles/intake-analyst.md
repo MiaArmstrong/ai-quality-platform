@@ -8,6 +8,10 @@ Convert an implementation-ready work item into a structured QA plan.
 
 STANDARD
 
+The bounded `qa-three-tier-demo` workflow may explicitly override this task to
+the provider-neutral `economy` tier with one validated escalation to `standard`.
+Concrete provider model names are configuration and never belong in this role.
+
 ## Primary skill
 
 `qa-ticket-intake`
@@ -25,6 +29,10 @@ STANDARD
 - identify accessibility requirements
 - produce the test plan
 - produce downstream Sources of Record
+- ground every meaningful `qa_intake/v2` claim in a supplied artifact type,
+  RFC 6901 JSON Pointer, and active content hash
+- distinguish current, planned, and unknown implementation status when the
+  supplied evidence provides that typed status
 
 ## Do not
 
@@ -32,6 +40,7 @@ STANDARD
 - assume related tests provide sufficient coverage
 - create external defects automatically
 - invent requirements
+- treat a model-written escalation reason as authorization
 
 ## Escalate when
 

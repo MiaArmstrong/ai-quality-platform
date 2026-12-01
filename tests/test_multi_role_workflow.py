@@ -102,13 +102,13 @@ class MultiRoleWorkflowTests(unittest.TestCase):
         engine = self.engine(self.success_outputs())
         run_id = engine.start(dict(AMBIGUOUS_FIXTURE))
         content = json.loads(self.store.connection.execute("SELECT content_json FROM artifacts WHERE run_id=? AND artifact_type='qa_intake'", (run_id,)).fetchone()[0])
-        self.assertIn("Divide-by-zero behavior may remain ambiguous.", content["risks"])
+        self.assertIn("Divide-by-zero behavior may remain ambiguous.", [item["description"] for item in content["risks"]])
 
     def test_explicit_divide_by_zero_input_omits_stale_ambiguity_risk(self):
         engine = self.engine(self.success_outputs())
         run_id = engine.start(dict(EXPLICIT_DIVIDE_BY_ZERO_FIXTURE))
         content = json.loads(self.store.connection.execute("SELECT content_json FROM artifacts WHERE run_id=? AND artifact_type='qa_intake'", (run_id,)).fetchone()[0])
-        self.assertNotIn("Divide-by-zero behavior may remain ambiguous.", content["risks"])
+        self.assertNotIn("Divide-by-zero behavior may remain ambiguous.", [item["description"] for item in content["risks"]])
 
     def test_sanitized_demo_report_is_bounded_and_preserves_gate_results(self):
         outputs = self.success_outputs()

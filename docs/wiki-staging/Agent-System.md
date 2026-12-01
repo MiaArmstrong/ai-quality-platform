@@ -44,3 +44,8 @@ unresolved requirement ambiguity after bounded escalation; a controlled
 positive path reached a pending human `qa_signoff` gate, which was not
 auto-approved. The runtime remains single-runner, no real side-effect adapters
 exist, and registry presence alone still does not imply real-provider use.
+
+The separate `qa-three-tier-demo` is currently offline-only. It prepares a
+bounded Intake Analyst economy-tier evaluation while retaining
+`qa-provider-demo` as the deterministic-intake regression baseline. No economy
+provider result has been demonstrated yet.

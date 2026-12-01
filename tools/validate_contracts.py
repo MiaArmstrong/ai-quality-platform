@@ -166,8 +166,16 @@ def validate_registry_data(root: Path, registry: dict[str, Any], workflow_docume
     _check_file(root, artifact_contracts_file, "artifact contracts", errors)
     if (root / artifact_contracts_file).is_file():
         contract_document = load_json(root / artifact_contracts_file)
-        contract_schema_path = root / ".agents/schemas/artifact-contracts.v1.schema.json"
-        if contract_schema_path.is_file():
+        contract_schema_paths = {
+            "artifact-contracts/v1": root / ".agents/schemas/artifact-contracts.v1.schema.json",
+            "artifact-contracts/v2": root / ".agents/schemas/artifact-contracts.v2.schema.json",
+        }
+        contract_schema_path = contract_schema_paths.get(contract_document.get("schema_version"))
+        if contract_schema_path is None:
+            errors.append(f"artifact contracts: unsupported schema version: {contract_document.get('schema_version')}")
+        else:
+            _check_file(root, str(contract_schema_path.relative_to(root)).replace("\\", "/"), "artifact contracts schema", errors)
+        if contract_schema_path is not None and contract_schema_path.is_file():
             errors.extend(_schema_errors(contract_document, load_json(contract_schema_path), "artifact contracts"))
         for artifact_type, contract in contract_document.get("contracts", {}).items():
             if artifact_type not in artifact_types:

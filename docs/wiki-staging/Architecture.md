@@ -19,6 +19,11 @@ Schemas validate those documents. `orchestration/compiler.py` validates and
 freezes them into a compiled snapshot with SHA-256 hashes for every referenced
 instruction source.
 
+The active artifact-contract document is explicitly versioned. The
+`qa_intake/v2` migration retains the stable `qa_intake` artifact type while
+adding typed, hash-bound evidence; the v0.1.0 v1 contract remains in the
+repository as provenance rather than being silently overwritten.
+
 Provider execution fails when a live role, skill, or standard no longer matches
 the compiled hash. This prevents a run from silently consuming new instructions
 under an older snapshot identity.

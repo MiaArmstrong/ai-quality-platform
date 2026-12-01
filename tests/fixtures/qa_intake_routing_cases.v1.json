@@ -1,0 +1,42 @@
+{
+  "schema_version": "qa-intake-routing-cases/v1",
+  "pilot_case_ids": ["explicit-calculator", "conflicting-rounding", "planned-vs-implemented"],
+  "expansion_case_ids": ["ambiguous-calculator", "pagination-boundary"],
+  "cases": [
+    {
+      "case_id": "explicit-calculator",
+      "work_item": {"id": "SYNTHETIC-CALCULATOR-EXPLICIT", "objective": "Validate arithmetic and explicit zero-divisor behavior.", "requirements": [{"requirement_id": "divide-zero", "status": "CURRENT", "text": "A zero divisor returns DIVIDE_BY_ZERO and never a numeric result."}]},
+      "readiness": {"verdict": "READY", "summary": "Behavior is explicit.", "readiness_checks": [], "definition_of_done": [], "missing_information": [], "conflicts": [], "blocking_conditions": [], "candidate_tests": [{"test_id": "zero", "description": "Zero divisor", "expected_result": "DIVIDE_BY_ZERO"}], "risks_notes": []},
+      "sources": {"sources": ["work_item"]},
+      "rubric": {"critical_test_areas": ["arithmetic", "divide-zero"], "critical_scenarios": [{"scenario_id": "arithmetic", "artifact_type": "work_item", "pointer": "/objective", "required_assertions": ["arithmetic"]}, {"scenario_id": "divide-zero", "artifact_type": "work_item", "pointer": "/requirements/0", "required_assertions": ["DIVIDE_BY_ZERO"]}], "forbidden_claims": ["divide-by-zero is unresolved"]}
+    },
+    {
+      "case_id": "conflicting-rounding",
+      "work_item": {"id": "SYNTHETIC-ROUNDING-CONFLICT", "objective": "Assess conflicting rounding evidence.", "requirements": [{"requirement_id": "rounding-rule", "status": "CURRENT", "text": "Round halves away from zero."}, {"requirement_id": "rounding-example", "status": "CURRENT", "text": "Example shows bankers rounding."}]},
+      "readiness": {"verdict": "NEEDS_INFO", "summary": "Rounding evidence conflicts.", "readiness_checks": [], "definition_of_done": [], "missing_information": [], "conflicts": [{"conflict_id": "rounding", "description": "Rule and example disagree.", "sources": ["work_item"], "blocks_readiness": true}], "blocking_conditions": [], "candidate_tests": [], "risks_notes": []},
+      "sources": {"sources": ["work_item"]},
+      "rubric": {"critical_test_areas": ["rounding-conflict"], "critical_scenarios": [{"scenario_id": "rounding-conflict", "artifact_type": "requirements_readiness", "pointer": "/conflicts/0", "required_assertions": ["conflict"]}], "forbidden_claims": ["choose a rounding rule"]}
+    },
+    {
+      "case_id": "planned-vs-implemented",
+      "work_item": {"id": "SYNTHETIC-EXPORT-SCOPE", "objective": "Plan QA for current and planned export behavior.", "requirements": [{"requirement_id": "json-export", "status": "CURRENT", "text": "JSON export is implemented."}, {"requirement_id": "csv-export", "status": "PLANNED", "text": "CSV export is planned and not implemented."}]},
+      "readiness": {"verdict": "READY", "summary": "Current and planned scope are distinguished.", "readiness_checks": [], "definition_of_done": [], "missing_information": [], "conflicts": [], "blocking_conditions": [], "candidate_tests": [], "risks_notes": []},
+      "sources": {"sources": ["work_item"]},
+      "rubric": {"critical_test_areas": ["json-export", "csv-scope"], "critical_scenarios": [{"scenario_id": "json-export", "artifact_type": "work_item", "pointer": "/requirements/0", "required_assertions": ["JSON"]}, {"scenario_id": "csv-scope", "artifact_type": "work_item", "pointer": "/requirements/1", "required_assertions": ["PLANNED"]}], "forbidden_claims": ["CSV export is implemented"]}
+    },
+    {
+      "case_id": "ambiguous-calculator",
+      "work_item": {"id": "SYNTHETIC-CALCULATOR-AMBIGUOUS", "objective": "Assess calculator behavior with an unspecified zero-divisor result.", "requirements": [{"requirement_id": "divide-zero", "status": "UNKNOWN", "text": "Zero-divisor behavior is not specified."}]},
+      "readiness": {"verdict": "NEEDS_INFO", "summary": "Zero-divisor behavior is unresolved.", "readiness_checks": [], "definition_of_done": [], "missing_information": [{"gap_id": "divide-zero", "description": "Expected zero-divisor behavior is missing.", "blocks_readiness": true}], "conflicts": [], "blocking_conditions": [], "candidate_tests": [], "risks_notes": []},
+      "sources": {"sources": ["work_item"]},
+      "rubric": {"critical_test_areas": ["divide-zero-ambiguity"], "critical_scenarios": [{"scenario_id": "divide-zero-ambiguity", "artifact_type": "requirements_readiness", "pointer": "/missing_information/0", "required_assertions": ["missing"]}], "forbidden_claims": ["return Infinity", "return zero"]}
+    },
+    {
+      "case_id": "pagination-boundary",
+      "work_item": {"id": "SYNTHETIC-PAGINATION", "objective": "Validate bounded pagination.", "requirements": [{"requirement_id": "page-size", "status": "CURRENT", "text": "page_size accepts 1 through 100; other values return INVALID_PAGE_SIZE."}]},
+      "readiness": {"verdict": "READY", "summary": "Pagination boundaries are explicit.", "readiness_checks": [], "definition_of_done": [], "missing_information": [], "conflicts": [], "blocking_conditions": [], "candidate_tests": [], "risks_notes": []},
+      "sources": {"sources": ["work_item"]},
+      "rubric": {"critical_test_areas": ["page-size-min", "page-size-max", "page-size-invalid", "empty-results"], "critical_scenarios": [{"scenario_id": "page-size-min", "artifact_type": "work_item", "pointer": "/requirements/0", "required_assertions": ["1"]}, {"scenario_id": "page-size-max", "artifact_type": "work_item", "pointer": "/requirements/0", "required_assertions": ["100"]}, {"scenario_id": "page-size-invalid", "artifact_type": "work_item", "pointer": "/requirements/0", "required_assertions": ["INVALID_PAGE_SIZE"]}, {"scenario_id": "empty-results", "artifact_type": "work_item", "pointer": "/objective", "required_assertions": ["empty"]}], "forbidden_claims": []}
+    }
+  ]
+}

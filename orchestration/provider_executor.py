@@ -77,6 +77,8 @@ class ProviderRoleExecutor:
                 outcome=result.outcome,
                 artifacts=result.artifacts,
                 escalation_available=bool(task_context.get("escalation_available", False)),
+                input_artifacts=inputs,
+                input_evidence_manifest=tuple(task_context.get("workflow_context", {}).get("input_evidence_manifest", ())),
             )
             if semantic_validation.status == "INVALID":
                 return {
