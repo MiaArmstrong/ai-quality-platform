@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import tempfile
 import unittest
@@ -14,7 +15,7 @@ from orchestration.provider_executor import ProviderRoleExecutor, RoleDispatchEx
 from orchestration.providers.base import ExecutionResult, ExecutionTelemetry
 from orchestration.runtime import MockRoleExecutor, OrchestrationEngine, SQLiteEventStore
 from orchestration.semantic_validation import SemanticOutputValidator
-from qa_intake_support import (
+from tests.qa_intake_support import (
     inputs_for,
     load_fixture_cases as load_cases,
     manifest_for,
@@ -134,6 +135,71 @@ class IntakeSemanticRuleTests(unittest.TestCase):
         result = self.validator.validate(role_id="intake_analyst", outcome="success", artifacts={"qa_intake": artifact}, escalation_available=True, input_artifacts=inputs, input_evidence_manifest=manifest_for(inputs))
         self.assertIn(self.validator.INTAKE_CLASSIFICATION_CONFLICT, result.rule_ids)
 
+    def _check(self, artifact, case=None, outcome="success", escalation=True):
+        inputs = inputs_for(case or self.case)
+        return self.validator.validate(role_id="intake_analyst", outcome=outcome, artifacts={"qa_intake": artifact}, escalation_available=escalation, input_artifacts=inputs, input_evidence_manifest=manifest_for(inputs))
+
+    def test_single_upstream_blocking_signal_requires_needs_clarification(self):
+        signals = {
+            "verdict only": lambda r: r.update(verdict="NEEDS_INFO"),
+            "blocked verdict only": lambda r: r.update(verdict="BLOCKED"),
+            "conflict only": lambda r: r.update(conflicts=[{"conflict_id": "c", "description": "d", "sources": ["work_item"], "blocks_readiness": True}]),
+            "missing information only": lambda r: r.update(missing_information=[{"gap_id": "g", "description": "d", "blocks_readiness": True}]),
+            "blocking condition only": lambda r: r.update(blocking_conditions=["unresolved"]),
+        }
+        for name, mutate in signals.items():
+            with self.subTest(name):
+                case = copy.deepcopy(self.case)
+                self.assertEqual("READY", case["readiness"]["verdict"])
+                mutate(case["readiness"])
+                artifact = valid_intake(case)
+                self.assertEqual("READY_FOR_QA", artifact["classification"])
+                self.assertIn(self.validator.INTAKE_CLASSIFICATION_CONFLICT, self._check(artifact, case).rule_ids)
+
+    def test_non_blocking_upstream_readiness_does_not_force_needs_clarification(self):
+        case = copy.deepcopy(self.case)
+        case["readiness"]["conflicts"] = [{"conflict_id": "c", "description": "d", "sources": ["work_item"], "blocks_readiness": False}]
+        self.assertNotIn(self.validator.INTAKE_CLASSIFICATION_CONFLICT, self._check(valid_intake(case), case).rule_ids)
+
+    def test_ready_for_qa_cannot_contain_blocking_intake_claim(self):
+        artifact = valid_intake(self.case)
+        artifact["risks"] = [{"risk_id": "r", "description": "Blocking risk.", "blocking": True, "basis": "EXPLICIT_REQUIREMENT", "evidence_refs": [ref(self.inputs, "work_item", "/objective")]}]
+        result = self._check(artifact)
+        self.assertEqual("READY_FOR_QA", artifact["classification"])
+        self.assertIn(self.validator.INTAKE_BLOCKING_CONFLICT, result.rule_ids)
+
+    def test_needs_clarification_requires_a_blocking_intake_claim(self):
+        artifact = valid_intake(self.case)
+        artifact["classification"] = "NEEDS_CLARIFICATION"
+        self.assertIn(self.validator.INTAKE_BLOCKING_CONFLICT, self._check(artifact).rule_ids)
+
+    def test_escalate_outcome_requires_requested_escalation(self):
+        artifact = valid_intake(self.case)
+        self.assertEqual({"requested": False, "reason_code": "NONE", "evidence_refs": []}, artifact["escalation"])
+        result = self._check(artifact, outcome="escalate")
+        self.assertEqual("INVALID", result.status)
+        self.assertIn(self.validator.INTAKE_ESCALATION_INVALID, result.rule_ids)
+
+    def test_requested_escalation_requires_escalate_outcome(self):
+        case = load_cases()["conflicting-rounding"]
+        inputs = inputs_for(case)
+        conflict_ref = ref(inputs, "requirements_readiness", "/conflicts/0")
+        artifact = valid_intake(case)
+        artifact["classification"] = "NEEDS_CLARIFICATION"
+        artifact["testability_concerns"] = [{"concern_id": "rounding", "description": "Conflict blocks test expectations.", "blocking": True, "basis": "UPSTREAM_CONFLICT", "evidence_refs": [conflict_ref]}]
+        artifact["escalation"] = {"requested": True, "reason_code": "CONFLICTING_UPSTREAM_EVIDENCE", "evidence_refs": [conflict_ref]}
+        self.assertEqual("VALID", self._check(artifact, case, outcome="escalate").status)
+        result = self._check(artifact, case, outcome="success")
+        self.assertEqual("INVALID", result.status)
+        self.assertIn(self.validator.INTAKE_ESCALATION_INVALID, result.rule_ids)
+
+    def test_unrequested_escalation_must_use_reason_none(self):
+        artifact = valid_intake(self.case)
+        artifact["escalation"] = {"requested": False, "reason_code": "REASONING_INSUFFICIENT", "evidence_refs": []}
+        result = self._check(artifact)
+        self.assertEqual("INVALID", result.status)
+        self.assertIn(self.validator.INTAKE_ESCALATION_INVALID, result.rule_ids)
+
     def test_provider_written_escalation_without_typed_support_is_rejected(self):
         artifact = valid_intake(self.case)
         artifact["escalation"] = {"requested": True, "reason_code": "REASONING_INSUFFICIENT", "evidence_refs": [ref(self.inputs, "work_item", "/objective")]}
@@ -154,6 +220,32 @@ class IntakeSemanticRuleTests(unittest.TestCase):
 
 
 class ThreeTierWorkflowIntegrationTests(unittest.TestCase):
+    def test_intake_node_manifest_covers_every_required_input_with_active_hash(self):
+        case = load_cases()["explicit-calculator"]
+        contexts = []
+
+        class CapturingExecutor(DirectInvalidIntakeExecutor):
+            def execute(self, **kwargs):
+                if kwargs["role_id"] == "intake_analyst":
+                    contexts.append(copy.deepcopy(kwargs["task_context"]))
+                return super().execute(**kwargs)
+
+        with tempfile.TemporaryDirectory() as directory:
+            store = SQLiteEventStore(Path(directory) / "runtime.db")
+            try:
+                engine = OrchestrationEngine(compile_system(ROOT), store, CapturingExecutor(case), workflow_id="qa-three-tier-demo")
+                run_id = engine.start(case["work_item"])
+                required = next(node for node in engine.workflow["nodes"] if node["id"] == "qa_intake")["requires"]
+                self.assertGreaterEqual(len(required), 2)
+                self.assertTrue(contexts)
+                manifest = contexts[0]["workflow_context"]["input_evidence_manifest"]
+                stored = {row[0]: row[1] for row in store.connection.execute("SELECT artifact_type,content_hash FROM artifacts WHERE run_id=? AND active=1", (run_id,))}
+                self.assertEqual(sorted(required), sorted(item["artifact_type"] for item in manifest))
+                for item in manifest:
+                    self.assertEqual(stored[item["artifact_type"]], item["content_hash"])
+            finally:
+                store.close()
+
     def test_provider_backed_intake_uses_economy_and_stops_at_pending_gate(self):
         case = load_cases()["explicit-calculator"]
         compiled = compile_system(ROOT)

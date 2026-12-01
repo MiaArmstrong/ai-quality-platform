@@ -11,6 +11,7 @@ FIXTURE_FILE = ROOT / "tests/fixtures/qa_intake_routing_cases.v1.json"
 
 
 def load_fixture_cases():
+    # Deliberately skips the evaluation tool's pilot/expansion case-ID authorization check; unit tests need every case.
     document = json.loads(FIXTURE_FILE.read_text(encoding="utf-8"))
     return {case["case_id"]: case for case in document["cases"]}
 
