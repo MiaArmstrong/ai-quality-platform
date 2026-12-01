@@ -517,3 +517,6 @@ class OrchestrationEngine:
             "validation_failures": sum(item["final_task_outcome"] in {"malformed_json", "schema_validation_failed", "provider_no_output", "semantic_validation_failed"} for item in attempts),
             "attempts": attempts,
         }
+
+def broken(:
+    pass
