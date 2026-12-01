@@ -22,7 +22,7 @@ from orchestration.context import ContextCompiler
 from orchestration.provider_executor import ProviderRoleExecutor, RoleDispatchExecutor
 from orchestration.providers.openai import OpenAIProvider, OpenAIProviderConfig
 from orchestration.providers.openai_schema import make_openai_structured_output_schema
-from orchestration.runtime import MockRoleExecutor, OrchestrationEngine, SQLiteEventStore
+from orchestration.runtime import MockRoleExecutor, OrchestrationEngine, SQLiteEventStore, content_hash
 
 
 WORKFLOW_ID = "qa-provider-demo"
@@ -146,24 +146,38 @@ class DeterministicQAIntakeExecutor(MockRoleExecutor):
         self.calls.append((kwargs["task_id"], kwargs["attempt"]))
         work_item = kwargs["inputs"]["work_item"]
         readiness = kwargs["inputs"]["requirements_readiness"]
+        hashes = {item["artifact_type"]: item["content_hash"] for item in kwargs["task_context"].get("workflow_context", {}).get("input_evidence_manifest", ())}
+        def ref(artifact_type: str, pointer: str) -> dict[str, str]:
+            return {"artifact_type": artifact_type, "pointer": pointer, "content_hash": hashes.get(artifact_type, content_hash(kwargs["inputs"][artifact_type]))}
         ambiguity_risk = "Divide-by-zero behavior may remain ambiguous."
         explicit_zero_behavior = divide_by_zero_behavior_is_explicit(work_item)
-        risks = [
-            str(item) for item in readiness.get("risks_notes", ())
-            if str(item).strip() and not (explicit_zero_behavior and str(item).casefold() == ambiguity_risk.casefold())
-        ]
-        if not explicit_zero_behavior and ambiguity_risk not in risks:
-            risks.append(ambiguity_risk)
+        risks = []
+        for index, item in enumerate(readiness.get("risks_notes", ())):
+            if str(item).strip() and not (explicit_zero_behavior and str(item).casefold() == ambiguity_risk.casefold()):
+                risks.append({"risk_id": f"upstream-risk-{index + 1}", "description": str(item), "basis": "TESTABILITY_CONSTRAINT", "blocking": False, "evidence_refs": [ref("requirements_readiness", f"/risks_notes/{index}")]})
+        if not explicit_zero_behavior:
+            risks.append({"risk_id": "divide-zero-ambiguity", "description": ambiguity_risk, "basis": "TESTABILITY_CONSTRAINT", "blocking": False, "evidence_refs": [ref("work_item", "/objective")]})
+        concerns = []
+        for index, item in enumerate(readiness.get("missing_information", ())):
+            concerns.append({"concern_id": f"gap-{index + 1}", "description": item["description"], "blocking": bool(item.get("blocks_readiness")), "basis": "UPSTREAM_GAP", "evidence_refs": [ref("requirements_readiness", f"/missing_information/{index}")]})
+        for index, item in enumerate(readiness.get("conflicts", ())):
+            concerns.append({"concern_id": f"conflict-{index + 1}", "description": item["description"], "blocking": bool(item.get("blocks_readiness")), "basis": "UPSTREAM_CONFLICT", "evidence_refs": [ref("requirements_readiness", f"/conflicts/{index}")]})
+        classification = "READY_FOR_QA" if readiness.get("verdict") == "READY" and not any(item["blocking"] for item in concerns) else "NEEDS_CLARIFICATION"
         return {
             "outcome": "success",
             "reason_code": "deterministic_intake_complete",
             "artifacts": {
                 "qa_intake": {
+                    "contract_version": "qa-intake/v2",
                     "summary": "Synthetic calculator QA intake derived from validated requirements evidence.",
-                    "classification": "READY_FOR_QA",
-                    "test_plan": [{"test_id": "calculator-core", "description": "Exercise arithmetic operations and divide-by-zero behavior.", "expected_result": "Defined arithmetic results and explicit divide-by-zero handling."}],
+                    "classification": classification,
+                    "test_plan": [{"test_id": "calculator-core", "test_area": "calculator arithmetic", "description": "Exercise arithmetic operations and divide-by-zero behavior.", "expected_result": "Results match only the behavior stated by the supplied requirement evidence.", "basis": "EXPLICIT_REQUIREMENT", "automation_candidacy": "AUTOMATED", "scope_status": "CURRENT", "evidence_refs": [ref("work_item", "/objective")]}],
                     "risks": risks,
                     "sources_used": ["work_item", "requirements_readiness", "sources_of_record"],
+                    "dependencies": [],
+                    "testability_concerns": concerns,
+                    "automation_considerations": [{"consideration_id": "deterministic-api-checks", "description": "Objective calculator examples are suitable for deterministic automation.", "basis": "BOUNDARY_INFERENCE", "automation_candidacy": "AUTOMATED", "evidence_refs": [ref("work_item", "/objective")]}],
+                    "escalation": {"requested": False, "reason_code": "NONE", "evidence_refs": []},
                 }
             },
         }
@@ -237,9 +251,13 @@ def sanitized_demo_report(engine: OrchestrationEngine, run_id: str) -> dict[str,
             "risks_notes": _bounded_items(readiness["risks_notes"]),
         },
         "qa_intake": None if intake is None else {
+            "contract_version": intake["contract_version"],
             "classification": intake["classification"],
-            "risks": _bounded_items(intake["risks"]),
-            "test_plan": _bounded_items(intake["test_plan"], ("test_id", "description", "expected_result")),
+            "risks": _bounded_items(intake["risks"], ("risk_id", "description", "basis", "blocking")),
+            "test_plan": _bounded_items(intake["test_plan"], ("test_id", "test_area", "description", "expected_result", "automation_candidacy", "scope_status")),
+            "dependencies": _bounded_items(intake["dependencies"], ("dependency_id", "description", "status", "blocking")),
+            "testability_concerns": _bounded_items(intake["testability_concerns"], ("concern_id", "description", "blocking", "basis")),
+            "automation_considerations": _bounded_items(intake["automation_considerations"], ("consideration_id", "description", "automation_candidacy")),
         },
         "adversarial_verifier": None if verifier is None else {
             "verdict": verifier["verdict"],

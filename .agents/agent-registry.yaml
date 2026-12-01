@@ -1,7 +1,7 @@
 schema_version: "agent-registry/v1"
 registry_id: "ai-quality-platform"
 artifact_types_file: ".agents/artifact-types.v1.json"
-artifact_contracts_file: ".agents/artifact-contracts.v1.json"
+artifact_contracts_file: ".agents/artifact-contracts.v2.json"
 capability_registry_file: ".agents/capabilities.v1.json"
 authorization_policy_version: "role-capability-policy/v1"
 
@@ -269,6 +269,8 @@ escalation_rules:
     action: "deescalate"
 
 workflows:
+  qa-three-tier-demo:
+    definition_file: ".agents/workflows/qa-three-tier-demo.workflow.json"
   qa-provider-demo:
     definition_file: ".agents/workflows/qa-provider-demo.workflow.json"
   qa:

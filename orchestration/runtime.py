@@ -266,12 +266,14 @@ class OrchestrationEngine:
         self.resume(run_id); return run_id
 
     def _inputs(self, run_id: str, node: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-        result={}
+        result={}; evidence_manifest=[]
         for artifact_type in node["requires"]:
             self._authorize(run_id, node, "artifacts.read", artifact_type, context)
             row=self.store.connection.execute("SELECT * FROM artifacts WHERE run_id=? AND artifact_type=? AND active=1 ORDER BY created_at DESC LIMIT 1",(run_id,artifact_type)).fetchone()
             if not row: raise ValueError(f"missing required artifact {artifact_type}")
             result[artifact_type]=json.loads(row["content_json"])
+            evidence_manifest.append({"artifact_type": artifact_type, "content_hash": row["content_hash"]})
+        context["workflow_context"]["input_evidence_manifest"] = evidence_manifest
         return result
 
     def _accept_artifacts(self, run_id: str, node: dict[str, Any], artifacts: dict[str, Any], context: dict[str, Any]) -> None:
@@ -285,7 +287,7 @@ class OrchestrationEngine:
             # The legacy automate mocks predate canonical artifact contracts. The
             # new executable slice has no such exception: provider and local
             # artifacts cross the same canonical acceptance boundary.
-            contract = self.compiled.artifact_contracts.get(artifact_type) if self.workflow_id == "qa-provider-demo" else None
+            contract = self.compiled.artifact_contracts.get(artifact_type) if self.workflow_id in {"qa-provider-demo", "qa-three-tier-demo"} else None
             if contract is not None:
                 errors = [error.message for error in Draft202012Validator(contract).iter_errors(content)]
                 if errors:
@@ -396,6 +398,13 @@ class OrchestrationEngine:
                     self.store.event(run_id,"provider_repair_completed",node["id"],node["id"],attempt=attempt,succeeded=False,semantic_validation_status=semantic.get("status"),semantic_rule_ids=semantic.get("rule_ids",[]))
                 self._set_state(run_id,"FAILED")
                 self.store.event(run_id,"task_failed",node["id"],node["id"],reason_code=result["reason_code"])
+                return
+            if outcome == "escalate" and repair_used and node["role_id"] == "intake_analyst":
+                if descriptor:
+                    self.store.connection.execute("UPDATE provider_attempts SET final_task_outcome='repaired_escalation_forbidden' WHERE correlation_id=?", (correlation_id,))
+                self.store.connection.execute("UPDATE task_attempts SET status='FAILED',outcome='repaired_escalation_forbidden',finished_at=? WHERE run_id=? AND node_id=? AND attempt=?", (utcnow(), run_id, node["id"], attempt))
+                self._set_state(run_id, "FAILED")
+                self.store.event(run_id, "task_failed", node["id"], node["id"], reason_code="repaired_escalation_forbidden")
                 return
             if repair_used and "telemetry" in result:
                 self.store.connection.execute("UPDATE provider_attempts SET repair_succeeded=1 WHERE run_id=? AND node_id=? AND attempt=?",(run_id,node["id"],attempt))
