@@ -127,6 +127,37 @@ class IntakeSemanticRuleTests(unittest.TestCase):
         result = self.validator.validate(role_id="intake_analyst", outcome="success", artifacts={"qa_intake": artifact}, escalation_available=True, input_artifacts=inputs, input_evidence_manifest=manifest_for(inputs))
         self.assertIn(self.validator.INTAKE_IMPLEMENTATION_STATUS, result.rule_ids)
 
+    def _status_claim(self, pointer, scope_status):
+        case = load_cases()["planned-vs-implemented"]
+        inputs = inputs_for(case)
+        artifact = valid_intake(case)
+        artifact["test_plan"][0].update({"basis": "IMPLEMENTATION_STATUS", "scope_status": scope_status, "evidence_refs": [ref(inputs, "work_item", pointer)]})
+        return self.validator.validate(role_id="intake_analyst", outcome="success", artifacts={"qa_intake": artifact}, escalation_available=True, input_artifacts=inputs, input_evidence_manifest=manifest_for(inputs))
+
+    def test_child_field_citation_cannot_bypass_implementation_status_guard(self):
+        planned_child = self._status_claim("/requirements/1/text", "CURRENT")
+        self.assertEqual("INVALID", planned_child.status)
+        self.assertIn(self.validator.INTAKE_IMPLEMENTATION_STATUS, planned_child.rule_ids)
+        self.assertIn(self.validator.INTAKE_IMPLEMENTATION_STATUS, self._status_claim("/requirements/1", "CURRENT").rule_ids)
+        # Positive controls: matching status stays valid for the whole requirement and for a child field.
+        self.assertEqual("VALID", self._status_claim("/requirements/0/text", "CURRENT").status)
+        self.assertEqual("VALID", self._status_claim("/requirements/1/text", "PLANNED").status)
+
+    def test_array_index_tokens_must_follow_rfc6901(self):
+        self.assertEqual("VALID", self._status_claim("/requirements/0", "CURRENT").status)
+        for pointer in ("/requirements/-1", "/requirements/01", "/requirements/+1", "/requirements/ 1", "/requirements/2", "/requirements/00"):
+            with self.subTest(pointer=pointer):
+                result = self._status_claim(pointer, "CURRENT")
+                self.assertEqual("INVALID", result.status)
+                self.assertIn(self.validator.INTAKE_EVIDENCE_INVALID, result.rule_ids)
+
+    def test_pointer_escapes_are_unescaped_when_resolving(self):
+        resolve = self.validator._resolve_evidence_reference
+        inputs = {"doc": {"a/b": {"c~d": [10, 20]}}}
+        manifest = {"doc": "h"}
+        self.assertEqual(([10, 20], True), resolve({"artifact_type": "doc", "pointer": "/a~1b/c~0d", "content_hash": "h"}, inputs, manifest))
+        self.assertEqual((20, True), resolve({"artifact_type": "doc", "pointer": "/a~1b/c~0d/1", "content_hash": "h"}, inputs, manifest))
+
     def test_blocking_upstream_evidence_requires_needs_clarification(self):
         case = load_cases()["conflicting-rounding"]
         inputs = inputs_for(case)

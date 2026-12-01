@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -166,7 +167,11 @@ class SemanticOutputValidator:
                                 findings.append(self._finding(self.INTAKE_EVIDENCE_IRRELEVANT, "qa_intake", (path,), f"Evidence path is not eligible for claim basis {basis}."))
                             if field == "test_plan" and artifact_type == "work_item" and pointer.startswith("/requirements/"):
                                 expected = claim.get("scope_status")
-                                actual = resolved.get("status") if isinstance(resolved, Mapping) else None
+                                # A child-field citation (e.g. /requirements/1/text) is judged by its containing requirement.
+                                container = re.match(r"^/requirements/(?:0|[1-9][0-9]*)", pointer)
+                                container_ref = {**ref, "pointer": container.group(0)} if container else ref
+                                container_value = self._resolve_evidence_reference(container_ref, inputs, manifest)[0]
+                                actual = container_value.get("status") if isinstance(container_value, Mapping) else None
                                 if actual in {"CURRENT", "PLANNED"} and actual != expected:
                                     findings.append(self._finding(self.INTAKE_IMPLEMENTATION_STATUS, "qa_intake", (path, f"$.artifacts.qa_intake.{field}[{index}].scope_status"), "Implementation-status claim contradicts the typed upstream requirement status."))
 
@@ -226,6 +231,8 @@ class SemanticOutputValidator:
                 if isinstance(value, Mapping):
                     value = value[token]
                 elif isinstance(value, (list, tuple)):
+                    if not re.fullmatch(r"0|[1-9][0-9]*", token) or int(token) >= len(value):
+                        return None, False
                     value = value[int(token)]
                 else:
                     return None, False
