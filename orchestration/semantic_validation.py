@@ -172,13 +172,16 @@ class SemanticOutputValidator:
                                 container_ref = {**ref, "pointer": container.group(0)} if container else ref
                                 container_value = self._resolve_evidence_reference(container_ref, inputs, manifest)[0]
                                 actual = container_value.get("status") if isinstance(container_value, Mapping) else None
-                                if actual in {"CURRENT", "PLANNED"} and actual != expected:
+                                if actual in {"CURRENT", "PLANNED", "UNKNOWN"} and actual != expected:
                                     findings.append(self._finding(self.INTAKE_IMPLEMENTATION_STATUS, "qa_intake", (path, f"$.artifacts.qa_intake.{field}[{index}].scope_status"), "Implementation-status claim contradicts the typed upstream requirement status."))
 
                 escalation = intake.get("escalation", {})
                 requested = escalation.get("requested") is True
                 reason = escalation.get("reason_code")
                 refs = tuple(ref for ref in escalation.get("evidence_refs", ()) if isinstance(ref, Mapping))
+                for ref_index, escalation_ref in enumerate(refs):
+                    if not self._resolve_evidence_reference(escalation_ref, inputs, manifest)[1]:
+                        findings.append(self._finding(self.INTAKE_EVIDENCE_INVALID, "qa_intake", (f"$.artifacts.qa_intake.escalation.evidence_refs[{ref_index}]",), "Evidence reference must resolve against the supplied active artifact and content hash."))
                 eligible = False
                 if reason == "CONFLICTING_UPSTREAM_EVIDENCE":
                     eligible = any(ref.get("artifact_type") == "requirements_readiness" and str(ref.get("pointer", "")).startswith("/conflicts/") and self._resolve_evidence_reference(ref, inputs, manifest)[1] for ref in refs)

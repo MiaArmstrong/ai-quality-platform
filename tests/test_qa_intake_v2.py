@@ -158,6 +158,49 @@ class IntakeSemanticRuleTests(unittest.TestCase):
         self.assertEqual(([10, 20], True), resolve({"artifact_type": "doc", "pointer": "/a~1b/c~0d", "content_hash": "h"}, inputs, manifest))
         self.assertEqual((20, True), resolve({"artifact_type": "doc", "pointer": "/a~1b/c~0d/1", "content_hash": "h"}, inputs, manifest))
 
+    def _unknown_status_intake(self, scope_status):
+        case = load_cases()["ambiguous-calculator"]
+        inputs = inputs_for(case)
+        self.assertEqual("UNKNOWN", case["work_item"]["requirements"][0]["status"])
+        artifact = valid_intake(case)
+        gap_ref = ref(inputs, "requirements_readiness", "/missing_information/0")
+        artifact["classification"] = "NEEDS_CLARIFICATION"
+        artifact["testability_concerns"] = [{"concern_id": "zero", "description": "Zero-divisor behavior is unspecified.", "blocking": True, "basis": "UPSTREAM_GAP", "evidence_refs": [gap_ref]}]
+        artifact["test_plan"][0].update({"basis": "IMPLEMENTATION_STATUS", "scope_status": scope_status, "evidence_refs": [ref(inputs, "work_item", "/requirements/0")]})
+        result = self.validator.validate(role_id="intake_analyst", outcome="success", artifacts={"qa_intake": artifact}, escalation_available=True, input_artifacts=inputs, input_evidence_manifest=manifest_for(inputs))
+        return result
+
+    def test_unknown_requirement_status_cannot_be_claimed_current_or_planned(self):
+        for claimed in ("CURRENT", "PLANNED"):
+            with self.subTest(claimed=claimed):
+                result = self._unknown_status_intake(claimed)
+                self.assertEqual("INVALID", result.status)
+                self.assertIn(self.validator.INTAKE_IMPLEMENTATION_STATUS, result.rule_ids)
+        # The contract's scope_status enum allows UNKNOWN, so the matching claim stays valid.
+        self.assertEqual("VALID", self._unknown_status_intake("UNKNOWN").status)
+
+    def _escalation_with_extra_ref(self, extra):
+        case = load_cases()["conflicting-rounding"]
+        inputs = inputs_for(case)
+        conflict_ref = ref(inputs, "requirements_readiness", "/conflicts/0")
+        artifact = valid_intake(case)
+        artifact["classification"] = "NEEDS_CLARIFICATION"
+        artifact["testability_concerns"] = [{"concern_id": "rounding", "description": "Conflict blocks test expectations.", "blocking": True, "basis": "UPSTREAM_CONFLICT", "evidence_refs": [conflict_ref]}]
+        refs = [conflict_ref] + ([extra(inputs)] if extra else [])
+        artifact["escalation"] = {"requested": True, "reason_code": "CONFLICTING_UPSTREAM_EVIDENCE", "evidence_refs": refs}
+        return self.validator.validate(role_id="intake_analyst", outcome="escalate", artifacts={"qa_intake": artifact}, escalation_available=True, input_artifacts=inputs, input_evidence_manifest=manifest_for(inputs))
+
+    def test_every_escalation_evidence_reference_must_resolve_with_active_hash(self):
+        stale = self._escalation_with_extra_ref(lambda inputs: {**ref(inputs, "requirements_readiness", "/conflicts/0"), "content_hash": "0" * 64})
+        missing = self._escalation_with_extra_ref(lambda inputs: ref(inputs, "requirements_readiness", "/conflicts/99"))
+        for name, result in (("stale hash", stale), ("nonexistent pointer", missing)):
+            with self.subTest(name):
+                self.assertEqual("INVALID", result.status)
+                self.assertIn(self.validator.INTAKE_EVIDENCE_INVALID, result.rule_ids)
+        valid = self._escalation_with_extra_ref(lambda inputs: ref(inputs, "work_item", "/objective"))
+        self.assertEqual("VALID", valid.status)
+        self.assertEqual("VALID", self._escalation_with_extra_ref(None).status)
+
     def test_blocking_upstream_evidence_requires_needs_clarification(self):
         case = load_cases()["conflicting-rounding"]
         inputs = inputs_for(case)
