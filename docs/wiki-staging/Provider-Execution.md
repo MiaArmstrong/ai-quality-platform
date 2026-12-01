@@ -82,3 +82,111 @@ sanitized report would exceed its size limit.
 These demonstrations did not enable real filesystem, shell, GitHub, Wiki,
 deployment, ticketing, or other side-effect adapters. The runtime remains
 single-runner.
+
+## Three-tier evaluation preparation
+
+`qa-three-tier-demo` is a separately gated evaluation path. Its
+Intake node uses authoritative provider-neutral routing from `economy` to at
+most `standard`, while Requirements Analyst and Adversarial Verifier retain
+their established routing. The stable `qa_intake` artifact type now uses the
+explicitly versioned `qa-intake/v2` shape; the public v1 contract remains as
+provenance. Typed evidence references bind claims to supplied artifact paths and
+active content hashes.
+
+The approved architecture caps the three-case paired pilot plus one later
+natural run at 29 calls through persistent campaign accounting. Its runner
+requires an explicit execution flag, an explicit persistent campaign database,
+`service_tier=default`, complete finite pricing, and a derived conservative
+ceiling within the configured spend authorization. `--preflight-only` cannot
+dispatch even when the flag is present. None of these controls constitutes a
+real execution authorization, and Issue #8 remains open.
+
+At the pricing verified for this controlled pilot, the derived ceiling is
+$5.0847488 against a proposed $6.00 human spend authorization. The ceiling is
+recalculated from configuration and legal call paths; it is not a permanent
+runtime constant. Sanitized completed-run summaries and reservation costs may
+be retained in the explicit campaign database, while raw provider output stays
+in temporary per-run storage and is not copied into campaign accounting.
+
+The first authorized campaign dispatch ended with a connection error after its
+Sol reservation was durably marked `DISPATCHED`. Provider receipt and cost are
+unknown, so automatic retry remains forbidden and observed cost remains null.
+Recovery support is deliberately additive: a separately authorized schema
+migration can add immutable human-reconciliation and replacement-link records
+without changing the original reservation. The only defined exception treats
+that dispatch as one consumed call and Sol exposure with `$0.241920`
+conservative exposure, and permits one explicitly linked replacement under
+revised maxima of 30 calls, 17 Sol exposures, and `$5.3266688`. Migration,
+reconciliation, and replacement dispatch each require distinct human review;
+the normal campaign flag, API key, database row, or spend headroom cannot grant
+recovery authorization. The interrupted attempt remains reliability evidence
+and is never scored as model-quality evidence.
+
+Linked replacement execution uses the distinct `--run-recovery` command. The
+command requires both the durable reconciliation JSON and a separately issued
+ephemeral `AQP_OPENAI_THREE_TIER_RECOVERY_EXECUTION_JSON` authorization; the
+legacy boolean recovery flag cannot authorize execution. It does not derive
+authority from the normal campaign flag.
+It binds every preparation and dispatch to the approved reconciliation, run,
+role, task, tier, concrete model, and attempt identity, then terminates with
+`RECOVERY_SCOPE_COMPLETE` at the accepted result or pending human gate. A repair
+attempt is allowed only when the runtime supplies the repair context produced by
+the replacement's repairable validation failure.
+
+Execution authorizations have exact fields, unique IDs, UTC `issued_at` and
+`expires_at`, and a maximum lifetime of 60 minutes. A 30-second future-issuance
+allowance handles local clock precision but never extends expiry. The v3
+authorization migration is explicit and additive. Dispatch atomically records
+both `DISPATCHED` and `CONSUMED`; provider ambiguity therefore remains consumed
+and cannot be replayed. Human revocation is append-only and is rechecked before
+preparation and at the serialized dispatch boundary. A copied JSON document
+cannot reactivate an expired, revoked, consumed, or conflicting authorization.
+
+The initial recovery was mistakenly invoked through the full campaign runner.
+After the authorized arm-A replacement completed, that runner continued into
+arm B and finalized `explicit-calculator:B:intake_analyst:1`. The reservation is
+preserved and reported as `UNAUTHORIZED_SCOPE_EXECUTION`: it counts toward
+reliability, exposure, and known cost, while remaining ineligible for controlled
+comparison and model-quality conclusions. Remaining aggregate quota or spend
+headroom did not authorize that call.
+
+The follow-up `campaign-reconciliation-limits-v2` migration is also explicit
+and additive. It extends the immutable reconciliation row with the original
+Terra and Luna limits, the original conservative campaign maximum, and the
+revised Terra and Luna limits. Exact types, constraints, prerequisite schema,
+zero pre-existing reconciliation rows, and both migration markers are checked
+before use. Normal campaign startup never applies either recovery migration.
+
+### Recovery incident closeout snapshot
+
+The authoritative campaign database was read back after the separately approved
+`campaign-recovery-authorization-v3` migration. The migration added only the
+immutable authorization table, append-only lifecycle-event table, their indexes
+and triggers, and the migration audit marker. It created no authorization or
+lifecycle event, so no provider execution is authorized by the migrated state.
+
+The original arm-A reservation remains `DISPATCHED` with unknown observed cost.
+Its reconciled replacement remains linked and `FINALIZED`; the accepted response
+is canonically and semantically valid, but its adversarial-verifier verdict is
+`INSUFFICIENT_EVIDENCE`. Critical coverage retention is zero, arithmetic and
+divide-by-zero are recorded as critical omissions, and the bound `qa_signoff`
+gate remains pending. This evidence supports human-directed rework rather than
+automatic approval.
+
+The subsequently finalized arm-B intake reservation remains historical incident
+evidence. Reporting must label it `UNAUTHORIZED_SCOPE_EXECUTION`, include its
+exposure and observed cost in reliability and campaign accounting, and exclude
+it from controlled-comparison and model-quality results. Its campaign run stays
+`PENDING`; neither that status nor available budget or quota is permission to
+resume it.
+
+Temporary runtime cleanup means a pending gate embedded in a completed campaign
+report cannot later be decided through `WorkflowRuntime.decide_gate()`. The
+report remains immutable provider/runtime evidence. The explicit additive
+`campaign-gate-dispositions-v4` migration provides a dedicated append-only
+human-decision record without altering that snapshot. It binds the exact gate,
+artifact-evidence hashes, verifier hash, and raw report hash and permits one
+final `APPROVE`, `NEEDS_REWORK`, or `REJECT` disposition per gate instance.
+Reporting shows historical pending state, the separate human disposition, and
+the derived effective state together. `NEEDS_REWORK` derives
+`REWORK_REQUIRED`; it never runs rework or grants execution authority.

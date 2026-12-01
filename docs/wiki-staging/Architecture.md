@@ -46,9 +46,42 @@ Roles select provider-neutral tiers: `economy`, `standard`, or
 Selected provider-backed roles use the provider-neutral executor; other roles
 remain deterministic mocks.
 
+Provider service tier is configuration-aware. The guarded three-tier campaign
+fails closed unless the effective Responses processing tier is explicitly
+`default`; it does not rely on omitted or `auto` behavior.
+
 Task nodes may override a role's logical initial and escalation tiers. The
 compiler validates the transition, and the resulting effective policy drives
 routing, escalation, semantic availability, and telemetry.
+
+Provider authorization is command-scoped as well as quota-scoped. Normal
+campaign execution and linked-replacement recovery use distinct entrypoints and
+cannot compose their authorization inputs. Every provider attempt is checked
+before preparation and again immediately before dispatch against an explicit
+scope binding the run key, role, task, tier, concrete model, and attempt number.
+Aggregate call and spend headroom never authorizes an attempt outside that
+scope.
+
+Recovery-only execution processes the single reconciled run and returns
+`RECOVERY_SCOPE_COMPLETE` after its accepted result or human gate. It never
+returns to paired-case iteration or the natural workflow. Attempt 2 additionally
+requires the runtime-issued repair context from a repairable attempt-1 result.
+
+A persisted reconciliation is durable evidence, not execution permission.
+Recovery execution requires a separate exact-schema authorization carrying a
+unique ID, issuance and expiry timestamps, human approval identity, complete
+scope hashes and execution limits. Its lifetime may not exceed 60 minutes;
+timestamps must be UTC, expiry is exclusive, and issuance more than 30 seconds
+in the future is refused without extending the expiry.
+
+The additive `campaign-recovery-authorization-v3` schema stores immutable
+authorization payloads and append-only lifecycle events. State is derived as
+`ACTIVE`, `CONSUMED`, `REVOKED`, or `EXPIRED`. Revocation serializes with
+dispatch, and replacement consumption is committed atomically with the
+reservation's transition to `DISPATCHED`. Preparation alone does not consume
+permission. Repair uses separate persisted grant and consumption events derived
+from the consumed replacement's repairable result; it never reopens replacement
+authority.
 
 ## Validation chain
 
@@ -64,12 +97,27 @@ Provider responses pass through this acceptance sequence:
 Invalid attempts remain local evidence and are not accepted as workflow
 artifacts.
 
+The historical `explicit-calculator:B:intake_analyst:1` reservation is retained
+as `UNAUTHORIZED_SCOPE_EXECUTION`. It remains part of reliability, exposure,
+and known-cost accounting, but is excluded from controlled-comparison evidence
+and authorized model-quality conclusions.
+
 ## Human gates
 
 Gate requests bind active artifacts by ID and content hash. Approval is checked
 against active evidence immediately before it is recorded. Changed evidence
 stales the gate and requires a new decision. Rejection follows an explicit
 rework transition.
+
+Provider campaign runs use temporary runtime databases, so their durable
+campaign report is an immutable historical snapshot rather than a writable gate
+record. A separately migrated `campaign_gate_dispositions` table can append one
+final human disposition for an exact stored gate. The record binds the campaign
+run, scenario, arm, historical workflow and gate identities, canonical gate
+evidence and verifier hashes, and the byte-exact report snapshot hash. Effective
+state is derived from the original snapshot plus that human record; the report
+is never rewritten. A disposition is evidence only: it does not authorize a
+provider call, campaign continuation, recovery, or automatic rework.
 
 ## Extension points
 

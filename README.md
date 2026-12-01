@@ -118,6 +118,15 @@ deterministic and is canonically validated before acceptance. No real
 side-effect adapters are enabled, and an economy-tier real-provider role remains
 outstanding under Issue #8.
 
+The next milestone is prepared offline through a separate
+`qa-three-tier-demo`. It adds authoritative node-scoped logical routing and a
+versioned, evidence-bound `qa_intake/v2` contract for a controlled Intake
+Analyst economy-tier evaluation. A guarded runner now requires explicit human
+authorization, a persistent campaign database, `service_tier=default`, complete
+pricing and token budgets, and a derived ceiling within the configured spend
+authorization. Real execution remains disabled; this is not yet a demonstrated
+economy-tier result.
+
 ## Adversarial verification
 
 A dedicated adversarial review of the first executable milestone found trust-

@@ -1,0 +1,1529 @@
+"""Adversarial guard tests for tools/three_tier_evaluation.py.
+
+These tests exist because mutation analysis showed that the tool's safety guards
+(dispatch flag, spend and call ceilings, authorization lifecycle, scope, blinding
+and gate disposition) could be disabled without a test failing.  Every test here
+runs offline against a synthetic provider and temporary SQLite databases.  The
+assertions observe authoritative state (the campaign database, reservations,
+authorization events and provider call counts), not return values alone.  No test
+sets a real API key or contacts a provider.
+"""
+
+import contextlib
+import dataclasses
+import io
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+from orchestration.providers.base import ExecutionResult, ExecutionTelemetry
+from tests.test_three_tier_evaluation import (
+    CampaignOfflineProvider,
+    campaign_env,
+    recovery_authorization,
+    recovery_execution_authorization,
+)
+from tools import three_tier_evaluation as tool
+from tools.three_tier_evaluation import (
+    AUTHORIZATION_ENV,
+    FORBIDDEN_VERIFIER_KEYS,
+    RECOVERY_AUTHORIZATION_ENV,
+    RECOVERY_EXECUTION_AUTHORIZATION_ENV,
+    RECOVERY_EXECUTION_ENV,
+    SPEND_AUTHORIZATION_ENV,
+    CampaignBudgetedDispatchExecutor,
+    CampaignBudgetExceeded,
+    CampaignCoordinator,
+    CampaignGateDisposition,
+    ExecutionScope,
+    RecoveryAuthorization,
+    RecoveryExecutionAuthorization,
+    apply_gate_disposition_migration,
+    apply_recovery_authorization_migration,
+    apply_recovery_migration,
+    blinded_verifier_context,
+    campaign_execution_scope,
+    campaign_preflight,
+    conservative_campaign_ceiling,
+    load_cases,
+    recovery_binding_preview,
+    recovery_execution_preflight,
+    recovery_execution_scope,
+    require_campaign_execution,
+    run_authorized_campaign,
+    run_authorized_recovery,
+    main as campaign_main,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+MODELS = {"economy": "gpt-5.6-luna", "standard": "gpt-5.6-terra", "high_reasoning": "gpt-5.6-sol"}
+
+
+class _Delegate:
+    """Provider-side stand-in whose dispatch is a test failure."""
+
+    authorization = None
+
+    def __init__(self):
+        self.executed = 0
+
+    def attempt_descriptor(self, role_id, tier):
+        return {"provider": "offline", "model": MODELS[tier]}
+
+    def prepare_request(self, **kwargs):
+        return {}
+
+    def execute(self, **kwargs):
+        self.executed += 1
+        return {"telemetry": {"estimated_cost": .01}}
+
+
+def seed_reservations(db, groups):
+    """Insert synthetic reservation rows directly: (tier, count, status, cost)."""
+    CampaignCoordinator(db).close()
+    connection = sqlite3.connect(db)
+    index = 0
+    for tier, count, status, cost in groups:
+        for _ in range(count):
+            index += 1
+            connection.execute(
+                "INSERT INTO call_reservations VALUES(?,?,?,?,?,?,?)",
+                (f"seed-{index}", "seeded-run", "seed-role", tier, 1, status, cost),
+            )
+    connection.commit()
+    connection.close()
+
+
+def finalized(**counts):
+    return [(tier, count, "FINALIZED", .001) for tier, count in counts.items()]
+
+
+def flagged_env(**overrides):
+    return campaign_env(**{AUTHORIZATION_ENV: "1", **overrides})
+
+
+class Spy:
+    """Capture the dispatch guard that a runner hands to the dispatch executor."""
+
+    def __init__(self):
+        self.guard = None
+        self._original = CampaignBudgetedDispatchExecutor.__init__
+
+    def __enter__(self):
+        spy = self
+        original = self._original
+
+        def init(executor, *args, **kwargs):
+            spy.guard = kwargs.get("execution_guard")
+            original(executor, *args, **kwargs)
+
+        self._patch = patch.object(CampaignBudgetedDispatchExecutor, "__init__", init)
+        self._patch.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._patch.stop()
+
+
+class RunnerDispatchFlagTests(unittest.TestCase):
+    """The runner must not dispatch without the explicit flag, whatever else is set."""
+
+    def refused(self, env, *, db_exists=False):
+        calls = []
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "campaign.db"
+            with self.assertRaises(CampaignBudgetExceeded) as caught:
+                run_authorized_campaign(campaign_db_path=db, environ=env, provider_factory=lambda config: calls.append(config))
+            self.assertEqual([], calls, "provider factory must not be reached")
+            self.assertEqual(db_exists, db.exists(), "no campaign database may be created on refusal")
+        return str(caught.exception)
+
+    def test_runner_refuses_when_flag_absent_even_with_api_key_and_full_config(self):
+        env = campaign_env()
+        self.assertTrue(env["OPENAI_API_KEY"])
+        self.assertNotIn(AUTHORIZATION_ENV, env)
+        message = self.refused(env)
+        self.assertIn(AUTHORIZATION_ENV, message)
+
+    def test_runner_refuses_false_like_flag_values(self):
+        for value in ("", "0", "false", "true", "yes", "enabled", " 1", "1 ", "01"):
+            with self.subTest(value=value):
+                self.assertIn(AUTHORIZATION_ENV, self.refused(campaign_env(**{AUTHORIZATION_ENV: value})))
+
+    def test_runner_refuses_every_recovery_input_even_when_fully_authorized_otherwise(self):
+        reconciliation = recovery_authorization()
+        inputs = {
+            RECOVERY_AUTHORIZATION_ENV: json.dumps(reconciliation.__dict__),
+            RECOVERY_EXECUTION_AUTHORIZATION_ENV: json.dumps(recovery_execution_authorization(reconciliation=reconciliation).__dict__),
+            RECOVERY_EXECUTION_ENV: "1",
+        }
+        for name, value in inputs.items():
+            with self.subTest(name):
+                self.assertIn("refuses recovery authorization", self.refused(flagged_env(**{name: value})))
+
+    def test_runner_refuses_flag_without_api_key(self):
+        env = flagged_env()
+        del env["OPENAI_API_KEY"]
+        self.assertIn("credentials", self.refused(env))
+
+    def test_runner_refuses_flag_with_insufficient_or_missing_spend(self):
+        self.assertIn("exceeds authorized", self.refused(flagged_env(**{SPEND_AUTHORIZATION_ENV: "5.00"})))
+        env = flagged_env()
+        del env[SPEND_AUTHORIZATION_ENV]
+        self.assertIn(SPEND_AUTHORIZATION_ENV, self.refused(env))
+
+    def test_runner_refuses_service_tier_that_is_not_default_even_if_preflight_passes(self):
+        real = tool.OpenAIProviderConfig.from_environment
+
+        def wrong_tier(provider, environ):
+            return dataclasses.replace(real(provider, environ), service_tier="auto")
+
+        with patch.object(tool.OpenAIProviderConfig, "from_environment", side_effect=wrong_tier):
+            self.assertIn("service_tier=default", self.refused(flagged_env()))
+
+    def test_cli_run_with_only_api_key_never_constructs_a_provider(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "campaign.db"
+            with patch.dict("os.environ", campaign_env(), clear=True), patch.object(
+                sys, "argv", ["three_tier_evaluation.py", "--run", "--campaign-db", str(db)]
+            ), patch.object(tool, "OpenAIProvider") as provider, contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as caught:
+                    campaign_main()
+            provider.assert_not_called()
+            self.assertFalse(db.exists())
+            self.assertIn(AUTHORIZATION_ENV, str(caught.exception))
+
+    def test_cli_run_without_campaign_db_is_refused_before_any_runner(self):
+        with patch.dict("os.environ", flagged_env(), clear=True), patch.object(sys, "argv", ["three_tier_evaluation.py", "--run"]), patch.object(
+            tool, "run_authorized_campaign"
+        ) as runner, patch.object(tool, "OpenAIProvider") as provider, contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as caught:
+                campaign_main()
+        runner.assert_not_called()
+        provider.assert_not_called()
+        self.assertIn("campaign-db", str(caught.exception))
+
+    def test_run_requested_with_preflight_only_is_never_authorized(self):
+        with tempfile.TemporaryDirectory() as directory:
+            check = campaign_preflight(flagged_env(), campaign_db_path=Path(directory) / "c.db", run_requested=True, preflight_only=True)
+        self.assertTrue(check["authorization_flag_configured"])
+        self.assertFalse(check["execution_authorized"])
+        with self.assertRaises(CampaignBudgetExceeded):
+            require_campaign_execution(check)
+        with self.assertRaises(CampaignBudgetExceeded):
+            require_campaign_execution({"preflight_only": True, "execution_authorized": True})
+
+    def test_missing_db_or_credentials_each_block_authorization(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "c.db"
+            self.assertTrue(campaign_preflight(flagged_env(), campaign_db_path=db, run_requested=True, preflight_only=False)["execution_authorized"])
+            no_db = campaign_preflight(flagged_env(), campaign_db_path=None, run_requested=True, preflight_only=False)
+            self.assertIn("campaign-db", " ".join(no_db["execution_errors"]))
+            env = flagged_env()
+            del env["OPENAI_API_KEY"]
+            no_key = campaign_preflight(env, campaign_db_path=db, run_requested=True, preflight_only=False)
+            self.assertFalse(no_key["execution_authorized"])
+            self.assertIn("credentials", " ".join(no_key["execution_errors"]))
+
+    def test_dispatch_guard_rechecks_flag_key_and_spend_after_a_complete_run(self):
+        env = flagged_env()
+        with tempfile.TemporaryDirectory() as directory, Spy() as spy:
+            db = Path(directory) / "campaign.db"
+            run_authorized_campaign(campaign_db_path=db, environ=env, provider_factory=lambda config: CampaignOfflineProvider(config))
+            self.assertIsNotNone(spy.guard)
+            spy.guard()
+            flag = env.pop(AUTHORIZATION_ENV)
+            with self.assertRaisesRegex(CampaignBudgetExceeded, AUTHORIZATION_ENV):
+                spy.guard()
+            env[AUTHORIZATION_ENV] = flag
+            key = env.pop("OPENAI_API_KEY")
+            with self.assertRaisesRegex(CampaignBudgetExceeded, "credentials"):
+                spy.guard()
+            env["OPENAI_API_KEY"] = key
+            env[SPEND_AUTHORIZATION_ENV] = "1.00"
+            with self.assertRaisesRegex(CampaignBudgetExceeded, "exceeds"):
+                spy.guard()
+
+    def test_flag_removed_mid_run_stops_the_next_dispatch_and_rolls_back_its_reservation(self):
+        env = flagged_env()
+
+        class RevokingProvider(CampaignOfflineProvider):
+            def execute(self, request):
+                result = super().execute(request)
+                env.pop(AUTHORIZATION_ENV, None)
+                return result
+
+        holder = {}
+
+        def factory(config):
+            holder["provider"] = RevokingProvider(config)
+            return holder["provider"]
+
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "campaign.db"
+            with self.assertRaisesRegex(CampaignBudgetExceeded, AUTHORIZATION_ENV):
+                run_authorized_campaign(campaign_db_path=db, environ=env, provider_factory=factory)
+            self.assertEqual(1, len(holder["provider"].requests))
+            connection = sqlite3.connect(db)
+            try:
+                statuses = [row[0] for row in connection.execute("SELECT status FROM call_reservations ORDER BY rowid")]
+            finally:
+                connection.close()
+        self.assertEqual(1, sum(status in ("DISPATCHED", "FINALIZED") for status in statuses))
+        self.assertNotIn("RESERVED", statuses)
+
+
+class CaseAuthorizationTests(unittest.TestCase):
+    def test_tampered_case_allowlist_is_refused_before_any_dispatch(self):
+        document = json.loads(tool.FIXTURE_FILE.read_text(encoding="utf-8"))
+        calls = []
+        for name, change in (
+            ("expansion promoted", lambda d: d.update(pilot_case_ids=d["pilot_case_ids"] + d["expansion_case_ids"][:1])),
+            ("pilot shrunk", lambda d: d.update(pilot_case_ids=d["pilot_case_ids"][:2])),
+            ("expansion emptied", lambda d: d.update(expansion_case_ids=[])),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                candidate = json.loads(json.dumps(document))
+                change(candidate)
+                fixture = Path(directory) / "cases.json"
+                fixture.write_text(json.dumps(candidate), encoding="utf-8")
+                with patch.object(tool, "FIXTURE_FILE", fixture):
+                    with self.assertRaisesRegex(ValueError, "does not match the approved"):
+                        load_cases()
+                    with self.assertRaises(ValueError):
+                        run_authorized_campaign(campaign_db_path=Path(directory) / "c.db", environ=flagged_env(), provider_factory=lambda config: calls.append(config))
+                self.assertFalse((Path(directory) / "c.db").exists() and CampaignCoordinator(Path(directory) / "c.db").counts()["total"] > 0)
+        self.assertEqual([], calls)
+
+    def test_preflight_reports_expansion_unauthorized_and_pilot_exact(self):
+        check = campaign_preflight(campaign_env())
+        self.assertIs(False, check["expansion_authorized"])
+        self.assertEqual(["explicit-calculator", "conflicting-rounding", "planned-vs-implemented"], check["pilot_case_ids"])
+        self.assertEqual(["ambiguous-calculator", "pagination-boundary"], check["expansion_case_ids"])
+
+    def test_run_registration_rejects_unknown_classifications_and_second_natural_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            coordinator = CampaignCoordinator(Path(directory) / "c.db")
+            try:
+                for kind, arm in (("paired", "NATURAL"), ("natural", "A"), ("weird", "A"), ("paired", "C")):
+                    with self.subTest(kind=kind, arm=arm), self.assertRaisesRegex(CampaignBudgetExceeded, "invalid campaign run classification"):
+                        coordinator.register_run(run_key=f"{kind}-{arm}", case_id="explicit-calculator", arm=arm, run_kind=kind)
+                coordinator.register_run(run_key="natural", case_id="explicit-calculator", arm="NATURAL", run_kind="natural")
+                with self.assertRaisesRegex(CampaignBudgetExceeded, "only one natural run"):
+                    coordinator.register_run(run_key="natural-2", case_id="conflicting-rounding", arm="NATURAL", run_kind="natural")
+                self.assertEqual(1, coordinator.connection.execute("SELECT COUNT(*) FROM campaign_runs").fetchone()[0])
+            finally:
+                coordinator.close()
+
+    def test_run_key_reused_with_a_different_identity_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            coordinator = CampaignCoordinator(Path(directory) / "c.db")
+            try:
+                coordinator.register_run(run_key="k", case_id="explicit-calculator", arm="A", run_kind="paired")
+                with self.assertRaisesRegex(CampaignBudgetExceeded, "conflicts with existing accounting identity"):
+                    coordinator.resume_or_register(run_key="k", case_id="explicit-calculator", arm="B", run_kind="paired")
+            finally:
+                coordinator.close()
+
+
+class SpendAndCeilingGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.db = Path(self.temp.name) / "campaign.db"
+
+    def preflight(self, env=None):
+        return campaign_preflight(env or flagged_env(), campaign_db_path=self.db, run_requested=True, preflight_only=False)
+
+    def test_invalid_spend_authorization_values_never_authorize(self):
+        for value in ("nan", "inf", "-inf", "-1", "abc", ""):
+            with self.subTest(value=value):
+                check = self.preflight(flagged_env(**{SPEND_AUTHORIZATION_ENV: value}))
+                self.assertFalse(check["execution_authorized"])
+                self.assertIn("finite non-negative", " ".join(check["execution_errors"]))
+
+    def test_observed_cost_above_authorized_spend_blocks_authorization(self):
+        seed_reservations(self.db, [("economy", 1, "FINALIZED", 7.0)])
+        check = self.preflight()
+        self.assertFalse(check["execution_authorized"])
+        self.assertIn("observed campaign cost exceeds", " ".join(check["execution_errors"]))
+        self.assertEqual(7.0, check["actual_observed_cost"])
+
+    def test_unknown_observed_cost_is_incomplete_never_zero(self):
+        seed_reservations(self.db, [("economy", 1, "RESERVED", None)])
+        check = self.preflight()
+        self.assertFalse(check["observed_cost_complete"])
+        self.assertIsNone(check["actual_observed_cost"])
+        self.assertIsNone(check["remaining_authorized_spend"])
+
+    def test_persistent_ceilings_are_enforced_at_and_over_each_limit(self):
+        at_limit = {"economy": 4, "standard": 10, "high_reasoning": 15}
+        seed_reservations(self.db, finalized(**at_limit))
+        ok = self.preflight()
+        self.assertEqual(29, ok["reservation_count"])
+        self.assertEqual([], [e for e in ok["execution_errors"] if "ceiling" in e])
+        self.assertTrue(ok["execution_authorized"])
+        cases = (
+            ({"economy": 4, "standard": 10, "high_reasoning": 16}, "total call ceiling"),
+            ({"economy": 5}, "economy model ceiling"),
+            ({"standard": 11}, "standard model ceiling"),
+            ({"high_reasoning": 17}, "high_reasoning model ceiling"),
+            ({"bogus": 1}, "bogus model ceiling"),
+        )
+        for counts, message in cases:
+            with self.subTest(counts=counts):
+                db = Path(self.temp.name) / f"over-{message.replace(' ', '-')}.db"
+                seed_reservations(db, finalized(**counts))
+                check = campaign_preflight(flagged_env(), campaign_db_path=db, run_requested=True, preflight_only=False)
+                self.assertFalse(check["execution_authorized"])
+                self.assertIn(message, " ".join(check["execution_errors"]))
+
+    def test_unresolved_dispatched_attempt_blocks_authorization(self):
+        seed_reservations(self.db, [("high_reasoning", 1, "DISPATCHED", None)])
+        check = self.preflight()
+        self.assertFalse(check["execution_authorized"])
+        self.assertIn("unresolved dispatched attempt", " ".join(check["execution_errors"]))
+
+    def reserve_after_seeding(self, groups, *, run_key, case_id, arm, kind, role, tier, attempt=1):
+        self.counter = getattr(self, "counter", 0) + 1
+        db = Path(self.temp.name) / f"reserve-{self.counter}.db"
+        seed_reservations(db, groups)
+        coordinator = CampaignCoordinator(db)
+        try:
+            coordinator.register_run(run_key=run_key, case_id=case_id, arm=arm, run_kind=kind)
+            return coordinator.reserve(run_key=run_key, role_id=role, tier=tier, attempt=attempt)
+        finally:
+            coordinator.close()
+
+    def test_reserve_enforces_each_model_cap_exactly(self):
+        cases = (
+            ("economy", 4, dict(run_key="b", case_id="explicit-calculator", arm="B", kind="paired", role="intake_analyst")),
+            ("standard", 10, dict(run_key="natural", case_id="explicit-calculator", arm="NATURAL", kind="natural", role="requirements_analyst")),
+            ("high_reasoning", 16, dict(run_key="a", case_id="explicit-calculator", arm="A", kind="paired", role="adversarial_verifier")),
+        )
+        for tier, cap, kwargs in cases:
+            with self.subTest(tier=tier):
+                self.reserve_after_seeding(finalized(**{tier: cap - 1}), tier=tier, **kwargs)
+                with self.assertRaisesRegex(CampaignBudgetExceeded, "model call ceiling"):
+                    self.reserve_after_seeding(finalized(**{tier: cap}), tier=tier, **kwargs)
+
+    def test_reserve_enforces_total_ceiling_exactly(self):
+        kwargs = dict(run_key="a", case_id="explicit-calculator", arm="A", kind="paired", role="adversarial_verifier", tier="high_reasoning")
+        self.reserve_after_seeding(finalized(economy=4, standard=10, high_reasoning=14), **kwargs)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "campaign-wide provider call ceiling"):
+            self.reserve_after_seeding(finalized(economy=4, standard=10, high_reasoning=15), **kwargs)
+
+    def test_rolled_back_reservations_do_not_consume_capacity(self):
+        groups = finalized(economy=4, standard=10, high_reasoning=14) + [("high_reasoning", 5, "ROLLED_BACK", None)]
+        key = self.reserve_after_seeding(groups, run_key="a", case_id="explicit-calculator", arm="A", kind="paired", role="adversarial_verifier", tier="high_reasoning")
+        self.assertEqual("a:adversarial_verifier:1", key)
+
+    def test_role_tier_pairs_and_intake_path_are_enforced(self):
+        with tempfile.TemporaryDirectory() as directory:
+            coordinator = CampaignCoordinator(Path(directory) / "c.db")
+            try:
+                coordinator.register_run(run_key="a", case_id="explicit-calculator", arm="A", run_kind="paired")
+                coordinator.register_run(run_key="b", case_id="explicit-calculator", arm="B", run_kind="paired")
+                for run_key, role, tier in (
+                    ("a", "adversarial_verifier", "economy"),
+                    ("a", "adversarial_verifier", "standard"),
+                    ("a", "intake_analyst", "economy"),
+                    ("b", "intake_analyst", "high_reasoning"),
+                    ("b", "requirements_analyst", "standard"),
+                    ("b", "adversarial_verifier", "bogus"),
+                ):
+                    with self.subTest(run=run_key, role=role, tier=tier), self.assertRaises(CampaignBudgetExceeded):
+                        coordinator.reserve(run_key=run_key, role_id=role, tier=tier, attempt=1)
+                with self.assertRaisesRegex(CampaignBudgetExceeded, "Intake campaign path"):
+                    coordinator.reserve(run_key="b", role_id="intake_analyst", tier="standard", attempt=1)
+                coordinator.reserve(run_key="b", role_id="intake_analyst", tier="economy", attempt=1)
+                with self.assertRaisesRegex(CampaignBudgetExceeded, "Intake campaign path"):
+                    coordinator.reserve(run_key="b", role_id="intake_analyst", tier="economy", attempt=2)
+                self.assertEqual(1, coordinator.counts()["total"])
+            finally:
+                coordinator.close()
+
+    def test_per_run_and_per_role_caps_hold_exactly_for_every_run_kind(self):
+        with tempfile.TemporaryDirectory() as directory:
+            coordinator = CampaignCoordinator(Path(directory) / "c.db")
+            try:
+                coordinator.register_run(run_key="b", case_id="explicit-calculator", arm="B", run_kind="paired")
+                for attempt, tier in ((1, "economy"), (2, "standard"), (3, "standard")):
+                    coordinator.reserve(run_key="b", role_id="intake_analyst", tier=tier, attempt=attempt)
+                for attempt in (1, 2):
+                    coordinator.reserve(run_key="b", role_id="adversarial_verifier", tier="high_reasoning", attempt=attempt)
+                for role, tier in (("adversarial_verifier", "high_reasoning"), ("intake_analyst", "standard")):
+                    with self.assertRaisesRegex(CampaignBudgetExceeded, "per-run or per-role"):
+                        coordinator.reserve(run_key="b", role_id=role, tier=tier, attempt=4)
+                self.assertEqual(5, coordinator.counts()["total"])
+                coordinator.register_run(run_key="natural", case_id="explicit-calculator", arm="NATURAL", run_kind="natural")
+                for attempt, tier in ((1, "standard"), (2, "standard"), (3, "high_reasoning")):
+                    coordinator.reserve(run_key="natural", role_id="requirements_analyst", tier=tier, attempt=attempt)
+                with self.assertRaisesRegex(CampaignBudgetExceeded, "per-run or per-role"):
+                    coordinator.reserve(run_key="natural", role_id="requirements_analyst", tier="high_reasoning", attempt=4)
+            finally:
+                coordinator.close()
+
+    def test_negative_or_non_finite_prices_are_rejected(self):
+        pricing = json.loads(campaign_env()["AQP_OPENAI_PRICING_JSON"])
+        for key in ("input_per_million", "cached_input_per_million", "cache_write_per_million", "output_per_million"):
+            for bad in (-1, float("inf"), float("nan"), True, "1"):
+                with self.subTest(key=key, bad=bad):
+                    broken = json.loads(json.dumps(pricing))
+                    broken["gpt-5.6-sol"][key] = bad
+                    with self.assertRaises(ValueError):
+                        conservative_campaign_ceiling(broken)
+
+    def test_ceiling_matches_independent_arithmetic_and_uses_most_expensive_legal_mix(self):
+        pricing = json.loads(campaign_env()["AQP_OPENAI_PRICING_JSON"])
+        mix, ceiling, per_call = conservative_campaign_ceiling(pricing)
+        luna = (32000 * .25 + 4096 * 1.2) / 1e6
+        terra = (32000 * 2.5 + 4096 * 12) / 1e6
+        sol = (32000 * 5 + 4096 * 20) / 1e6
+        self.assertAlmostEqual(luna, per_call["gpt-5.6-luna"], places=12)
+        self.assertAlmostEqual(terra, per_call["gpt-5.6-terra"], places=12)
+        self.assertAlmostEqual(sol, per_call["gpt-5.6-sol"], places=12)
+        self.assertEqual((4, 9, 16), (mix.luna, mix.terra, mix.sol))
+        self.assertAlmostEqual(4 * luna + 9 * terra + 16 * sol, ceiling, places=9)
+        self.assertAlmostEqual(5.0847488, ceiling, places=9)
+        # Make Terra the dearest so that the alternative Requirements path wins.
+        dear = json.loads(json.dumps(pricing))
+        dear["gpt-5.6-terra"] = {"input_per_million": 50, "cached_input_per_million": 1, "cache_write_per_million": 1, "output_per_million": 50}
+        mix2, ceiling2, costs2 = conservative_campaign_ceiling(dear)
+        self.assertEqual((4, 10, 15), (mix2.luna, mix2.terra, mix2.sol))
+        self.assertAlmostEqual(4 * luna + 10 * costs2["gpt-5.6-terra"] + 15 * sol, ceiling2, places=9)
+
+    def test_recovery_exposure_is_checked_against_spend_and_reproduced_from_pricing(self):
+        reconciliation = recovery_authorization()
+        env = campaign_env(**{RECOVERY_AUTHORIZATION_ENV: json.dumps(reconciliation.__dict__), SPEND_AUTHORIZATION_ENV: "5.2"})
+        check = campaign_preflight(env)
+        self.assertIn("recovery conservative exposure exceeds authorized campaign spend", check["execution_errors"])
+        self.assertNotIn("derived conservative campaign ceiling exceeds authorized campaign spend", check["execution_errors"])
+        pricing = json.loads(env["AQP_OPENAI_PRICING_JSON"])
+        pricing["gpt-5.6-sol"]["output_per_million"] = 21
+        env2 = campaign_env(**{RECOVERY_AUTHORIZATION_ENV: json.dumps(reconciliation.__dict__), "AQP_OPENAI_PRICING_JSON": json.dumps(pricing), SPEND_AUTHORIZATION_ENV: "9.0"})
+        self.assertIn("configured pricing does not reproduce the authorized recovery exposure", campaign_preflight(env2)["execution_errors"])
+        good = campaign_preflight(campaign_env(**{RECOVERY_AUTHORIZATION_ENV: json.dumps(reconciliation.__dict__)}))
+        self.assertEqual([], good["execution_errors"])
+
+
+class CostAccountingAndPersistenceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.coordinator = CampaignCoordinator(Path(self.temp.name) / "c.db")
+        self.addCleanup(self.coordinator.close)
+        self.coordinator.register_run(run_key="a", case_id="explicit-calculator", arm="A", run_kind="paired")
+
+    def status(self, key):
+        return self.coordinator.connection.execute("SELECT status,estimated_cost FROM call_reservations WHERE reservation_key=?", (key,)).fetchone()
+
+    def test_invalid_cost_telemetry_is_rejected_and_leaves_the_attempt_unresolved(self):
+        key = self.coordinator.reserve(run_key="a", role_id="adversarial_verifier", tier="high_reasoning", attempt=1)
+        self.coordinator.dispatched(key)
+        for bad in (-.01, float("nan"), float("inf"), True, "0.1"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(CampaignBudgetExceeded, "invalid cost telemetry"):
+                self.coordinator.finalize(key, bad)
+        self.assertEqual(("DISPATCHED", None), tuple(self.status(key)))
+        self.coordinator.finalize(key, None)
+        self.assertEqual(("FINALIZED", None), tuple(self.status(key)))
+        self.assertFalse(self.coordinator.cost_summary(6.0)["observed_cost_complete"])
+
+    def test_only_reserved_attempts_can_dispatch_and_only_dispatched_can_finalize(self):
+        key = self.coordinator.reserve(run_key="a", role_id="adversarial_verifier", tier="high_reasoning", attempt=1)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "lacks a dispatched"):
+            self.coordinator.finalize(key, .01)
+        self.assertEqual("RESERVED", self.status(key)[0])
+        self.coordinator.dispatched(key)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "lacks an active reservation"):
+            self.coordinator.dispatched(key)
+        self.coordinator.finalize(key, .01)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "lacks an active reservation"):
+            self.coordinator.dispatched(key)
+        self.assertEqual(("FINALIZED", .01), tuple(self.status(key)))
+
+    def test_completed_report_is_bounded_and_cannot_be_overwritten(self):
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "size limit"):
+            self.coordinator.complete_run("a", {"padding": "x" * 70_000})
+        self.assertEqual("PENDING", self.coordinator.connection.execute("SELECT status FROM campaign_runs WHERE run_key='a'").fetchone()[0])
+        self.coordinator.complete_run("a", {"ok": 1})
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "pending accounting record"):
+            self.coordinator.complete_run("a", {"ok": 2})
+        stored = self.coordinator.connection.execute("SELECT report_json FROM campaign_runs WHERE run_key='a'").fetchone()[0]
+        self.assertEqual({"ok": 1}, json.loads(stored))
+
+    def test_finalized_run_without_report_is_not_silently_retried(self):
+        key = self.coordinator.reserve(run_key="a", role_id="adversarial_verifier", tier="high_reasoning", attempt=1)
+        self.coordinator.dispatched(key)
+        self.coordinator.finalize(key, .01)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "finalized paid attempts"):
+            self.coordinator.resume_or_register(run_key="a", case_id="explicit-calculator", arm="A", run_kind="paired")
+        self.assertEqual(1, self.coordinator.counts()["total"])
+
+    def test_dispatched_run_is_not_automatically_retried(self):
+        key = self.coordinator.reserve(run_key="a", role_id="adversarial_verifier", tier="high_reasoning", attempt=1)
+        self.coordinator.dispatched(key)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "automatic paid retry is forbidden"):
+            self.coordinator.resume_or_register(run_key="a", case_id="explicit-calculator", arm="A", run_kind="paired")
+        self.assertEqual("DISPATCHED", self.status(key)[0])
+
+    def test_execute_requires_a_reservation_made_by_prepare(self):
+        delegate = _Delegate()
+        wrapper = CampaignBudgetedDispatchExecutor(delegate, self.coordinator, run_key="a", execution_scope=campaign_execution_scope("a", {"adversarial_verifier"}))
+        kwargs = {"role_id": "adversarial_verifier", "task_id": "adversarial_verify", "tier": "high_reasoning", "attempt": 1}
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "lacks a campaign reservation"):
+            wrapper.execute(**kwargs)
+        self.assertEqual((0, 0), (delegate.executed, self.coordinator.counts()["total"]))
+
+
+class ExecutionScopeTests(unittest.TestCase):
+    IDENTITY = dict(run_key="r", role_id="adversarial_verifier", task_id="adversarial_verify", tier="high_reasoning", model="gpt-5.6-sol")
+
+    def scope(self, mode="campaign"):
+        attempts = frozenset(("r", "adversarial_verifier", "adversarial_verify", "high_reasoning", "gpt-5.6-sol", n) for n in (1, 2))
+        return ExecutionScope(mode=mode, allowed_run_keys=frozenset({"r"}), allowed_provider_attempts=attempts)
+
+    def test_attempt_outside_scope_is_refused(self):
+        scope = self.scope()
+        for change in ({"run_key": "other"}, {"tier": "standard"}, {"model": "gpt-5.6-terra"}, {"role_id": "intake_analyst"}, {"task_id": "qa_intake"}):
+            with self.subTest(change=change), self.assertRaisesRegex(CampaignBudgetExceeded, "outside the current command"):
+                scope.assert_allows(**{**self.IDENTITY, **change}, attempt=1)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "outside the current command"):
+            scope.assert_allows(**self.IDENTITY, attempt=3)
+
+    def test_an_attempt_identity_can_be_dispatched_only_once_per_command(self):
+        scope = self.scope()
+        identity = scope.assert_allows(**self.IDENTITY, attempt=1)
+        scope.record_dispatch(identity)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "already been dispatched"):
+            scope.assert_allows(**self.IDENTITY, attempt=1)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "already been dispatched"):
+            scope.record_dispatch(identity)
+
+    def test_completed_scope_refuses_everything(self):
+        scope = self.scope()
+        scope.mark_complete()
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "already complete"):
+            scope.assert_allows(**self.IDENTITY, attempt=1)
+
+    def test_repair_authorization_must_derive_from_a_dispatched_attempt_one_in_recovery_mode(self):
+        recovery = self.scope("recovery_only")
+        first = recovery.assert_allows(**self.IDENTITY, attempt=1)
+        second = (*first[:-1], 2)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "repair authorization must derive"):
+            recovery.authorize_repair(first)  # not yet dispatched
+        recovery.record_dispatch(first)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "repair authorization must derive"):
+            recovery.authorize_repair(second)  # attempt 2 cannot authorize itself
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "lacks result-bound repair"):
+            recovery.assert_allows(**self.IDENTITY, attempt=2)
+        campaign = self.scope("campaign")
+        campaign.record_dispatch(campaign.assert_allows(**self.IDENTITY, attempt=1))
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "repair authorization must derive"):
+            campaign.authorize_repair(first)
+        recovery.authorize_repair(first)
+        self.assertEqual(second, recovery.assert_allows(**self.IDENTITY, attempt=2))
+
+    def test_campaign_scope_contains_exactly_the_legal_attempt_paths(self):
+        scope = campaign_execution_scope("k", {"requirements_analyst", "intake_analyst", "adversarial_verifier"})
+        expected = {
+            ("k", "requirements_analyst", "requirements_analysis", "standard", "gpt-5.6-terra", 1),
+            ("k", "requirements_analyst", "requirements_analysis", "standard", "gpt-5.6-terra", 2),
+            ("k", "requirements_analyst", "requirements_analysis", "high_reasoning", "gpt-5.6-sol", 2),
+            ("k", "requirements_analyst", "requirements_analysis", "high_reasoning", "gpt-5.6-sol", 3),
+            ("k", "intake_analyst", "qa_intake", "economy", "gpt-5.6-luna", 1),
+            ("k", "intake_analyst", "qa_intake", "standard", "gpt-5.6-terra", 2),
+            ("k", "intake_analyst", "qa_intake", "standard", "gpt-5.6-terra", 3),
+            ("k", "adversarial_verifier", "adversarial_verify", "high_reasoning", "gpt-5.6-sol", 1),
+            ("k", "adversarial_verifier", "adversarial_verify", "high_reasoning", "gpt-5.6-sol", 2),
+        }
+        self.assertEqual(expected, set(scope.allowed_provider_attempts))
+        self.assertEqual({"k"}, set(scope.allowed_run_keys))
+        arm_a = campaign_execution_scope("k", {"adversarial_verifier"})
+        self.assertEqual({a for a in expected if a[1] == "adversarial_verifier"}, set(arm_a.allowed_provider_attempts))
+
+
+class VerifierBlindingTests(unittest.TestCase):
+    def test_every_forbidden_key_is_refused_at_any_depth_and_in_any_case(self):
+        self.assertEqual({"arm", "arm_id", "model", "tier", "routing", "routing_events", "cost", "latency", "latency_ms"}, set(FORBIDDEN_VERIFIER_KEYS))
+        workflow = {"workflow_id": "qa-three-tier-demo", "node_id": "adversarial_verify", "input_evidence_manifest": []}
+        for key in sorted(FORBIDDEN_VERIFIER_KEYS):
+            for variant in (key, key.upper(), key.title()):
+                shapes = {
+                    "top": {"qa_intake": {variant: "x"}},
+                    "list": {"qa_intake": {"items": [{variant: "x"}]}},
+                    "tuple": {"qa_intake": {"items": ({variant: "x"},)}},
+                    "deep": {"qa_intake": {"a": {"b": [{"c": {variant: 1}}]}}},
+                }
+                for shape, inputs in shapes.items():
+                    with self.subTest(key=variant, shape=shape), self.assertRaisesRegex(ValueError, "forbidden evaluation metadata"):
+                        blinded_verifier_context(inputs=inputs, workflow_context=workflow)
+
+    def test_blinding_is_applied_by_the_dispatch_executor_before_any_reservation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            coordinator = CampaignCoordinator(Path(directory) / "c.db")
+            try:
+                coordinator.register_run(run_key="a", case_id="explicit-calculator", arm="A", run_kind="paired")
+                delegate = _Delegate()
+                wrapper = CampaignBudgetedDispatchExecutor(delegate, coordinator, run_key="a", execution_scope=campaign_execution_scope("a", {"adversarial_verifier"}))
+                with self.assertRaisesRegex(ValueError, "forbidden evaluation metadata"):
+                    wrapper.prepare_request(
+                        role_id="adversarial_verifier", task_id="adversarial_verify", tier="high_reasoning", attempt=1,
+                        inputs={"qa_intake": {"arm": "A"}}, task_context={"workflow_context": {"workflow_id": "w", "node_id": "n"}},
+                    )
+                self.assertEqual((0, 0), (coordinator.counts()["total"], delegate.executed))
+            finally:
+                coordinator.close()
+
+    def test_context_exposes_only_whitelisted_workflow_fields(self):
+        context = blinded_verifier_context(
+            inputs={"qa_intake": {"summary": "x"}},
+            workflow_context={"workflow_id": "w", "node_id": "n", "input_evidence_manifest": [{"artifact_type": "t"}], "unrelated": "leak", "run_id": "r-1"},
+        )
+        self.assertEqual({"workflow_id", "node_id", "input_evidence_manifest"}, set(context["workflow_context"]))
+
+    def test_recovery_refuses_a_verifier_input_that_differs_from_the_approved_hash(self):
+        with tempfile.TemporaryDirectory() as directory:
+            coordinator = CampaignCoordinator(Path(directory) / "c.db")
+            try:
+                coordinator.register_run(run_key="explicit-calculator:A", case_id="explicit-calculator", arm="A", run_kind="paired")
+                original = coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=1)
+                coordinator.dispatched(original)
+                reconciliation = recovery_authorization()  # blinded_input_hash is an unrelated value
+                coordinator.record_reconciliation(reconciliation)
+                delegate = _Delegate()
+                execution = recovery_execution_authorization(reconciliation=reconciliation)
+                wrapper = CampaignBudgetedDispatchExecutor(delegate, coordinator, run_key="explicit-calculator:A", execution_scope=recovery_execution_scope(execution), recovery_authorization=reconciliation)
+                with self.assertRaisesRegex(CampaignBudgetExceeded, "differs from the human-authorized recovery input"):
+                    wrapper.prepare_request(
+                        role_id="adversarial_verifier", task_id="adversarial_verify", tier="high_reasoning", attempt=1,
+                        inputs={"qa_intake": {"summary": "x"}}, task_context={"workflow_context": {"workflow_id": "w", "node_id": "n"}},
+                    )
+                self.assertEqual(1, coordinator.counts()["total"])
+                self.assertEqual(0, delegate.executed)
+            finally:
+                coordinator.close()
+
+
+class RecoveryAuthorizationValueTests(unittest.TestCase):
+    """Reconciliation and execution-authorization value validation, field by field."""
+
+    def test_reconciliation_validation_rejects_each_bad_field(self):
+        good = recovery_authorization()
+        good.validate()
+        cases = {
+            "hash short": dict(blinded_input_hash="a" * 63),
+            "hash uppercase": dict(rubric_hash="A" * 64),
+            "hash non-string": dict(rubric_hash=None),
+            "naive timestamp": dict(decision_timestamp="2026-09-01T23:30:00"),
+            "bad timestamp": dict(decision_timestamp="yesterday"),
+            "blank actor": dict(human_actor="  "),
+            "blank reason": dict(reason=""),
+            "blank evidence": dict(evidence_summary=""),
+            "blank approval": dict(approval_reference=""),
+            "blank id": dict(reconciliation_id=""),
+            "oversize reason": dict(reason="x" * 501),
+            "oversize evidence": dict(evidence_summary="x" * 1001),
+            "oversize approval": dict(approval_reference="x" * 257),
+            "oversize actor": dict(human_actor="x" * 129),
+            "oversize id": dict(reconciliation_id="x" * 129),
+            "other reservation": dict(original_reservation_key="explicit-calculator:B:intake_analyst:1"),
+            "two replacements": dict(permitted_replacement_count=2),
+            "other model": dict(model="gpt-5.6-terra"),
+            "other arm": dict(arm="B"),
+            "raised sol limit": dict(revised_sol_limit=18),
+            "raised total": dict(revised_total_limit=31),
+            "raised spend": dict(human_spend_ceiling=7.0),
+            "raised exposure": dict(revised_conservative_exposure=6.0),
+            "other treatment": dict(cost_treatment="ZERO"),
+            "other decision": dict(decision_type="ACCEPTED"),
+            "cheaper cost": dict(conservative_cost_amount=0.0),
+        }
+        for name, change in cases.items():
+            with self.subTest(name), self.assertRaises(CampaignBudgetExceeded):
+                dataclasses.replace(good, **change).validate()
+
+    def test_execution_authorization_rejects_each_out_of_scope_field(self):
+        now = datetime(2026, 9, 3, 12, 0, tzinfo=timezone.utc)
+        reconciliation = recovery_authorization(**recovery_binding_preview())
+        good = recovery_execution_authorization(reconciliation=reconciliation, now=now)
+        good.validate(now=now)
+        wrong = {
+            "original_reservation_key": "x", "scenario": "conflicting-rounding", "arm": "B", "role": "intake_analyst",
+            "tier": "standard", "model": "gpt-5.6-terra", "permitted_replacement_count": 2, "permitted_repair_count": 2,
+            "input_token_limit": 64000, "output_token_limit": 8192, "service_tier": "auto", "total_exposure_limit": 31,
+            "sol_exposure_limit": 18, "terra_exposure_limit": 11, "luna_exposure_limit": 5,
+            "conservative_exposure_ceiling": 6.0, "human_spend_ceiling": 7.0,
+        }
+        for name, value in wrong.items():
+            with self.subTest(name), self.assertRaisesRegex(CampaignBudgetExceeded, f"unauthorized {name}"):
+                dataclasses.replace(good, **{name: value}).validate(now=now)
+        for name in ("permitted_replacement_count", "permitted_repair_count"):
+            with self.subTest(f"bool {name}"), self.assertRaisesRegex(CampaignBudgetExceeded, f"unauthorized {name}"):
+                dataclasses.replace(good, **{name: True}).validate(now=now)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "unauthorized human_spend_ceiling"):
+            dataclasses.replace(good, human_spend_ceiling=True).validate(now=now)
+        for name in ("blinded_input_hash", "rubric_hash"):
+            for bad in ("A" * 64, "a" * 63, None):
+                with self.subTest(name, bad=bad), self.assertRaisesRegex(CampaignBudgetExceeded, "SHA-256"):
+                    dataclasses.replace(good, **{name: bad}).validate(now=now)
+        for name in ("authorization_id", "human_actor", "approval_reference", "reconciliation_id"):
+            for bad in ("", "  "):
+                with self.subTest(name, bad=bad), self.assertRaisesRegex(CampaignBudgetExceeded, "requires identity"):
+                    dataclasses.replace(good, **{name: bad}).validate(now=now)
+
+    def test_execution_authorization_time_rules(self):
+        now = datetime(2026, 9, 3, 12, 0, tzinfo=timezone.utc)
+        good = recovery_execution_authorization(now=now)
+        future = (now + timedelta(seconds=10)).isoformat()
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "after issued_at"):
+            dataclasses.replace(good, issued_at=future, expires_at=future).validate(now=now)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "timezone-aware UTC"):
+            good.validate(now=now.replace(tzinfo=None))
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "timezone-aware UTC"):
+            good.validate(now=now.astimezone(timezone(timedelta(hours=2))))
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "expired"):
+            good.validate(now=now + timedelta(minutes=60))
+        good.validate(now=now + timedelta(minutes=59, seconds=59))
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "lifetime exceeds"):
+            dataclasses.replace(good, expires_at=(now + timedelta(minutes=61)).isoformat()).validate(now=now)
+
+    def test_execution_authorization_binding_to_reconciliation_is_checked_per_field(self):
+        now = datetime(2026, 9, 3, 12, 0, tzinfo=timezone.utc)
+        reconciliation = recovery_authorization(**recovery_binding_preview())
+        good = recovery_execution_authorization(reconciliation=reconciliation, now=now)
+        good.validate_binding(reconciliation)
+        changes = {
+            "reconciliation_id": "other", "original_reservation_key": "other", "scenario": "other", "arm": "B", "role": "other",
+            "tier": "other", "model": "other", "blinded_input_hash": "1" * 64, "rubric_hash": "2" * 64,
+            "permitted_replacement_count": 2, "human_spend_ceiling": 7.0,
+        }
+        for name, value in changes.items():
+            with self.subTest(name), self.assertRaisesRegex(CampaignBudgetExceeded, "persisted reconciliation binding"):
+                dataclasses.replace(good, **{name: value}).validate_binding(reconciliation)
+
+
+class AuthorizationLifecycleGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Path(self.temp.name) / "campaign.db"
+        self.now = datetime(2026, 9, 3, 12, 0, tzinfo=timezone.utc)
+        self.reconciliation = recovery_authorization(**recovery_binding_preview())
+        coordinator = CampaignCoordinator(self.db)
+        coordinator.register_run(run_key="explicit-calculator:A", case_id="explicit-calculator", arm="A", run_kind="paired")
+        original = coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=1)
+        coordinator.dispatched(original)
+        coordinator.record_reconciliation(self.reconciliation)
+        coordinator.close()
+        apply_recovery_authorization_migration(self.db, approval_reference="approved-auth-v3", human_actor="test-human")
+        self.coordinator = CampaignCoordinator(self.db)
+        self.authorization = recovery_execution_authorization(reconciliation=self.reconciliation, now=self.now)
+
+    def tearDown(self):
+        self.coordinator.close()
+        self.temp.cleanup()
+
+    def events(self):
+        return [row[0] for row in self.coordinator.connection.execute("SELECT event_type FROM recovery_authorization_events ORDER BY event_id")]
+
+    def reservation_status(self, key):
+        return self.coordinator.connection.execute("SELECT status FROM call_reservations WHERE reservation_key=?", (key,)).fetchone()[0]
+
+    def register_and_reserve(self):
+        self.coordinator.register_execution_authorization(self.authorization, self.reconciliation, now=self.now)
+        replacement = self.coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=1, recovery_authorization=self.reconciliation)
+        self.coordinator.link_replacement(self.reconciliation, replacement)
+        return replacement
+
+    def revoke(self, **overrides):
+        values = dict(actor="test-human", reference_or_reason="stop", occurred_at=self.now.isoformat(), now=self.now)
+        values.update(overrides)
+        self.coordinator.revoke_execution_authorization(self.authorization.authorization_id, **values)
+
+    def env(self, authorization=None, **overrides):
+        authorization = authorization or self.authorization
+        env = campaign_env(**{
+            RECOVERY_AUTHORIZATION_ENV: json.dumps(self.reconciliation.__dict__),
+            RECOVERY_EXECUTION_AUTHORIZATION_ENV: json.dumps(authorization.__dict__),
+        })
+        env.update(overrides)
+        return env
+
+    # -- state derivation and payload binding ---------------------------------
+    def test_state_is_expired_after_expiry_for_a_registered_authorization(self):
+        self.coordinator.register_execution_authorization(self.authorization, self.reconciliation, now=self.now)
+        self.assertEqual("ACTIVE", self.coordinator.execution_authorization_status(self.authorization, now=self.now))
+        self.assertEqual("ACTIVE", self.coordinator.execution_authorization_status(self.authorization, now=self.now + timedelta(minutes=59, seconds=59)))
+        self.assertEqual("EXPIRED", self.coordinator.execution_authorization_status(self.authorization, now=self.now + timedelta(minutes=60)))
+
+    def test_same_id_with_a_different_payload_is_refused_everywhere(self):
+        self.coordinator.register_execution_authorization(self.authorization, self.reconciliation, now=self.now)
+        altered = dataclasses.replace(self.authorization, human_actor="someone-else")
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "different payload"):
+            self.coordinator.register_execution_authorization(altered, self.reconciliation, now=self.now)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "different payload"):
+            self.coordinator.execution_authorization_status(altered, now=self.now)
+        preflight = recovery_execution_preflight(self.env(altered), self.db, now=self.now)
+        self.assertFalse(preflight["recovery_execution_authorized"])
+        self.assertIn("different payload", " ".join(preflight["recovery_execution_errors"]))
+        self.assertEqual(1, self.coordinator.connection.execute("SELECT COUNT(*) FROM recovery_execution_authorizations").fetchone()[0])
+
+    def test_registration_requires_binding_and_the_persisted_human_decision(self):
+        other_rubric = dataclasses.replace(self.authorization, rubric_hash="1" * 64)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "persisted reconciliation binding"):
+            self.coordinator.register_execution_authorization(other_rubric, self.reconciliation, now=self.now)
+        other_approval = dataclasses.replace(self.reconciliation, approval_reference="a-different-approval")
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "persisted human decision"):
+            self.coordinator.register_execution_authorization(self.authorization, other_approval, now=self.now)
+        self.assertEqual(0, self.coordinator.connection.execute("SELECT COUNT(*) FROM recovery_execution_authorizations").fetchone()[0])
+
+    # -- consumption ----------------------------------------------------------
+    def test_revoked_or_expired_authorization_cannot_dispatch_and_leaves_reservation_untouched(self):
+        replacement = self.register_and_reserve()
+        self.revoke()
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "not active"):
+            self.coordinator.consume_and_dispatch(replacement, self.authorization, now=self.now)
+        self.assertEqual(("RESERVED", ["REVOKED"]), (self.reservation_status(replacement), self.events()))
+
+    def test_authorization_cannot_be_consumed_twice_or_for_a_non_reserved_attempt(self):
+        replacement = self.register_and_reserve()
+        self.coordinator.dispatched(replacement)  # already dispatched elsewhere
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "lacks an active reservation"):
+            self.coordinator.consume_and_dispatch(replacement, self.authorization, now=self.now)
+        self.assertEqual([], self.events())
+        self.assertEqual("ACTIVE", self.coordinator.execution_authorization_status(self.authorization, now=self.now))
+
+    def test_consumption_is_recorded_and_blocks_a_second_consumption(self):
+        replacement = self.register_and_reserve()
+        self.coordinator.consume_and_dispatch(replacement, self.authorization, now=self.now)
+        self.assertEqual((["CONSUMED"], "DISPATCHED"), (self.events(), self.reservation_status(replacement)))
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "not active"):
+            self.coordinator.consume_and_dispatch(replacement, self.authorization, now=self.now)
+        self.assertEqual(["CONSUMED"], self.events())
+
+    # -- revocation -----------------------------------------------------------
+    def test_revocation_preconditions(self):
+        self.coordinator.register_execution_authorization(self.authorization, self.reconciliation, now=self.now)
+        issued = datetime.fromisoformat(self.authorization.issued_at)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "unknown"):
+            self.coordinator.revoke_execution_authorization("nope", actor="test-human", reference_or_reason="x", occurred_at=self.now.isoformat(), now=self.now)
+        for kwargs in ({"actor": " "}, {"reference_or_reason": ""}):
+            with self.assertRaisesRegex(CampaignBudgetExceeded, "requires authorization ID"):
+                self.revoke(**kwargs)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "materially in the future"):
+            self.revoke(occurred_at=(self.now + timedelta(seconds=31)).isoformat())
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "precedes authorization issuance"):
+            self.revoke(occurred_at=(issued - timedelta(seconds=1)).isoformat())
+        self.assertEqual([], self.events())
+        self.revoke()
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "only an active authorization"):
+            self.revoke()
+        self.assertEqual(["REVOKED"], self.events())
+
+    def test_consumed_authorization_cannot_be_revoked_without_an_unused_repair_grant(self):
+        replacement = self.register_and_reserve()
+        self.coordinator.consume_and_dispatch(replacement, self.authorization, now=self.now)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "only an active authorization"):
+            self.revoke()
+        self.assertEqual(["CONSUMED"], self.events())
+
+    def test_used_repair_grant_cannot_be_revoked(self):
+        replacement = self.register_and_reserve()
+        self.coordinator.consume_and_dispatch(replacement, self.authorization, now=self.now)
+        self.coordinator.finalize(replacement, .01)
+        identity = f"{self.authorization.authorization_id}:attempt:2"
+        self.coordinator.grant_repair(self.authorization, source_reservation_key=replacement, repair_identity=identity, reason="schema_validation_failed", now=self.now)
+        repair = self.coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=2, recovery_authorization=self.reconciliation)
+        self.coordinator.consume_repair_and_dispatch(repair, self.authorization, repair_identity=identity, now=self.now)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "only an active authorization"):
+            self.revoke()
+        self.assertEqual(["CONSUMED", "REPAIR_GRANTED", "REPAIR_CONSUMED"], self.events())
+
+    def test_repair_requires_a_consumed_replacement_and_a_matching_grant(self):
+        self.coordinator.register_execution_authorization(self.authorization, self.reconciliation, now=self.now)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "consumed replacement"):
+            self.coordinator.grant_repair(self.authorization, source_reservation_key="x", repair_identity="x", reason="r", now=self.now)
+        self.assertEqual([], self.events())
+        replacement = self.register_and_reserve()
+        self.coordinator.consume_and_dispatch(replacement, self.authorization, now=self.now)
+        self.coordinator.finalize(replacement, .01)
+        identity = f"{self.authorization.authorization_id}:attempt:2"
+        self.coordinator.grant_repair(self.authorization, source_reservation_key=replacement, repair_identity=identity, reason="schema_validation_failed", now=self.now)
+        repair = self.coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=2, recovery_authorization=self.reconciliation)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "unused result-bound"):
+            self.coordinator.consume_repair_and_dispatch(repair, self.authorization, repair_identity="another-identity", now=self.now)
+        self.assertEqual(("RESERVED", ["CONSUMED", "REPAIR_GRANTED"]), (self.reservation_status(repair), self.events()))
+
+    def test_dispatch_wrapper_requires_active_authorization_before_reserving(self):
+        self.coordinator.register_execution_authorization(self.authorization, self.reconciliation, now=self.now)
+        self.revoke()
+        before = self.coordinator.counts()["total"]
+        delegate = _Delegate()
+        wrapper = CampaignBudgetedDispatchExecutor(
+            delegate, self.coordinator, run_key="explicit-calculator:A", execution_scope=recovery_execution_scope(self.authorization),
+            recovery_authorization=self.reconciliation, execution_authorization=self.authorization, now_provider=lambda: self.now,
+        )
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "revoked"):
+            wrapper.prepare_request(role_id="adversarial_verifier", task_id="adversarial_verify", tier="high_reasoning", attempt=1, inputs={}, task_context={})
+        self.assertEqual((before, 0), (self.coordinator.counts()["total"], delegate.executed))
+
+    # -- preflight ------------------------------------------------------------
+    def test_recovery_preflight_authorizes_only_the_complete_active_configuration(self):
+        self.assertTrue(recovery_execution_preflight(self.env(), self.db, now=self.now)["recovery_execution_authorized"])
+        key_removed = self.env()
+        del key_removed["OPENAI_API_KEY"]
+        no_spend = self.env()
+        del no_spend[SPEND_AUTHORIZATION_ENV]
+        no_reconciliation = self.env()
+        del no_reconciliation[RECOVERY_AUTHORIZATION_ENV]
+        no_execution = self.env()
+        del no_execution[RECOVERY_EXECUTION_AUTHORIZATION_ENV]
+        cases = (
+            ("credentials", key_removed, self.db),
+            ("finite non-negative", no_spend, self.db),
+            ("persistent --campaign-db", self.env(), None),
+            (RECOVERY_AUTHORIZATION_ENV, no_reconciliation, self.db),
+            (RECOVERY_EXECUTION_AUTHORIZATION_ENV, no_execution, self.db),
+            ("legacy", self.env(**{RECOVERY_EXECUTION_ENV: "1"}), self.db),
+            ("cannot compose", self.env(**{AUTHORIZATION_ENV: "1"}), self.db),
+            ("service_tier=default", self.env(AQP_OPENAI_SERVICE_TIER="auto"), self.db),
+            ("pricing", self.env(AQP_OPENAI_PRICING_JSON="{}"), self.db),
+            ("persisted reconciliation binding", self.env(dataclasses.replace(self.authorization, rubric_hash="1" * 64)), self.db),
+        )
+        for message, env, db in cases:
+            with self.subTest(message):
+                check = recovery_execution_preflight(env, db, now=self.now)
+                self.assertFalse(check["recovery_execution_authorized"])
+                self.assertIn(message, " ".join(check["recovery_execution_errors"]))
+                self.assertFalse(check["campaign_authorization_used"])
+
+    def test_recovery_preflight_requires_the_v3_migration(self):
+        db = Path(self.temp.name) / "no-v3.db"
+        coordinator = CampaignCoordinator(db)
+        coordinator.register_run(run_key="explicit-calculator:A", case_id="explicit-calculator", arm="A", run_kind="paired")
+        coordinator.dispatched(coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=1))
+        coordinator.record_reconciliation(self.reconciliation)
+        coordinator.close()
+        check = recovery_execution_preflight(self.env(), db, now=self.now)
+        self.assertFalse(check["recovery_execution_authorized"])
+        self.assertIn("authorization-v3 migration", " ".join(check["recovery_execution_errors"]))
+
+    def test_recovery_preflight_reports_each_terminal_persisted_state(self):
+        self.coordinator.register_execution_authorization(self.authorization, self.reconciliation, now=self.now)
+        self.assertEqual("ACTIVE", recovery_execution_preflight(self.env(), self.db, now=self.now)["authorization_persistent_state"])
+        replacement = self.register_and_reserve_linked_after_registration()
+        self.coordinator.consume_and_dispatch(replacement, self.authorization, now=self.now)
+        consumed = recovery_execution_preflight(self.env(), self.db, now=self.now)
+        self.assertEqual("CONSUMED", consumed["authorization_persistent_state"])
+        self.assertFalse(consumed["recovery_execution_authorized"])
+        self.assertIn("consumed", " ".join(consumed["recovery_execution_errors"]))
+
+    def register_and_reserve_linked_after_registration(self):
+        replacement = self.coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=1, recovery_authorization=self.reconciliation)
+        self.coordinator.link_replacement(self.reconciliation, replacement)
+        return replacement
+
+    def test_recovery_preflight_refuses_state_with_the_wrong_schema_generation(self):
+        # A database that has only the v1 reconciliation schema must not accept a recovery authorization.
+        db = Path(self.temp.name) / "v1.db"
+        connection = sqlite3.connect(db)
+        connection.executescript(
+            "CREATE TABLE campaign_runs(run_key TEXT PRIMARY KEY,case_id TEXT NOT NULL,arm TEXT NOT NULL,run_kind TEXT NOT NULL,status TEXT NOT NULL,report_json TEXT);"
+            "CREATE TABLE call_reservations(reservation_key TEXT PRIMARY KEY,run_key TEXT NOT NULL,role_id TEXT NOT NULL,tier TEXT NOT NULL,attempt INTEGER NOT NULL,status TEXT NOT NULL,estimated_cost REAL);"
+        )
+        connection.execute("INSERT INTO campaign_runs VALUES('explicit-calculator:A','explicit-calculator','A','paired','PENDING',NULL)")
+        connection.execute("INSERT INTO call_reservations VALUES('explicit-calculator:A:adversarial_verifier:1','explicit-calculator:A','adversarial_verifier','high_reasoning',1,'DISPATCHED',NULL)")
+        connection.commit()
+        connection.close()
+        apply_recovery_migration(db, approval_reference="approved-v1", human_actor="test-human")
+        check = campaign_preflight(self.env(), campaign_db_path=db)
+        self.assertIn("recovery authorization requires the reviewed reconciliation-limits-v2 schema", check["execution_errors"])
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "limits-v2"):
+            CampaignCoordinator(db)
+
+    def test_unreconciled_database_keeps_the_original_total_ceiling_even_with_recovery_configured(self):
+        db = Path(self.temp.name) / "over.db"
+        seed_reservations(db, finalized(economy=4, standard=10, high_reasoning=16))
+        check = campaign_preflight(self.env(), campaign_db_path=db)
+        self.assertIn("persistent campaign accounting exceeds the total call ceiling", check["execution_errors"])
+
+
+class RecoveryReconciliationGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.db = Path(self.temp.name) / "c.db"
+        self.coordinator = CampaignCoordinator(self.db)
+        self.addCleanup(self.coordinator.close)
+        self.coordinator.register_run(run_key="explicit-calculator:A", case_id="explicit-calculator", arm="A", run_kind="paired")
+        self.original = self.coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=1)
+        self.authorization = recovery_authorization(**recovery_binding_preview())
+
+    def reconcile(self):
+        self.coordinator.dispatched(self.original)
+        self.coordinator.record_reconciliation(self.authorization)
+
+    def test_only_a_dispatched_original_can_be_reconciled(self):
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "unresolved dispatched reservation"):
+            self.coordinator.record_reconciliation(self.authorization)
+        self.assertEqual(0, self.coordinator.connection.execute("SELECT COUNT(*) FROM campaign_reconciliations").fetchone()[0])
+
+    def test_reconciliation_must_match_the_persisted_attempt(self):
+        self.coordinator.connection.execute("UPDATE call_reservations SET status='DISPATCHED',tier='standard' WHERE reservation_key=?", (self.original,))
+        self.coordinator.connection.commit()
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "does not match the persisted attempt"):
+            self.coordinator.record_reconciliation(self.authorization)
+
+    def test_replacement_requires_the_exact_persisted_human_decision(self):
+        self.reconcile()
+        for change in ({"approval_reference": "other"}, {"human_actor": "other"}, {"decision_timestamp": "2026-09-02T00:00:00+00:00"}, {"blinded_input_hash": "9" * 64}, {"rubric_hash": "8" * 64}):
+            with self.subTest(change), self.assertRaisesRegex(CampaignBudgetExceeded, "persisted human decision"):
+                self.coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=1, recovery_authorization=dataclasses.replace(self.authorization, **change))
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "persisted human reconciliation"):
+            self.coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=1, recovery_authorization=dataclasses.replace(self.authorization, reconciliation_id="unrecorded"))
+
+    def test_replacement_link_requires_the_exact_prepared_attempt_and_is_single(self):
+        self.reconcile()
+        replacement = self.coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=1, recovery_authorization=self.authorization)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "exact prepared reserved attempt"):
+            self.coordinator.link_replacement(self.authorization, self.original)  # DISPATCHED, not RESERVED
+        self.coordinator.connection.execute("INSERT INTO call_reservations VALUES('stray','explicit-calculator:A','intake_analyst','economy',1,'RESERVED',NULL)")
+        self.coordinator.connection.commit()
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "exact prepared reserved attempt"):
+            self.coordinator.link_replacement(self.authorization, "stray")  # wrong role/tier
+        self.coordinator.link_replacement(self.authorization, replacement)
+        self.coordinator.link_replacement(self.authorization, replacement)  # idempotent for the same key
+        self.coordinator.connection.execute("INSERT INTO call_reservations VALUES('second','explicit-calculator:A','adversarial_verifier','high_reasoning',1,'RESERVED',NULL)")
+        self.coordinator.connection.commit()
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "only one linked replacement"):
+            self.coordinator.link_replacement(self.authorization, "second")
+        self.assertEqual([replacement], [row[0] for row in self.coordinator.connection.execute("SELECT replacement_reservation_key FROM campaign_replacement_links")])
+
+    def test_resume_refuses_unsafe_linked_replacement_states_and_foreign_authorizations(self):
+        self.reconcile()
+        replacement = self.coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=1, recovery_authorization=self.authorization)
+        self.coordinator.link_replacement(self.authorization, replacement)
+        self.coordinator.dispatched(replacement)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "not safely resumable"):
+            self.coordinator.resume_or_register(run_key="explicit-calculator:A", case_id="explicit-calculator", arm="A", run_kind="paired", recovery_authorization=self.authorization)
+        self.coordinator.register_run(run_key="planned-vs-implemented:A", case_id="planned-vs-implemented", arm="A", run_kind="paired")
+        other = self.coordinator.reserve(run_key="planned-vs-implemented:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=1)
+        self.coordinator.dispatched(other)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "different campaign run"):
+            self.coordinator.resume_or_register(run_key="planned-vs-implemented:A", case_id="planned-vs-implemented", arm="A", run_kind="paired", recovery_authorization=self.authorization)
+
+    def test_recovery_run_is_capped_at_original_replacement_and_one_repair(self):
+        self.reconcile()
+        replacement = self.coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=1, recovery_authorization=self.authorization)
+        self.coordinator.link_replacement(self.authorization, replacement)
+        self.coordinator.dispatched(replacement)
+        self.coordinator.finalize(replacement, .01)
+        repair = self.coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=2, recovery_authorization=self.authorization)
+        self.assertTrue(repair.endswith(":2"))
+        for attempt in (3, 4):
+            with self.assertRaisesRegex(CampaignBudgetExceeded, "per-run or per-role"):
+                self.coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=attempt, recovery_authorization=self.authorization)
+        self.assertEqual(3, self.coordinator.connection.execute("SELECT COUNT(*) FROM call_reservations WHERE run_key='explicit-calculator:A'").fetchone()[0])
+
+
+class RecoveryRunnerRefusalTests(unittest.TestCase):
+    """run_authorized_recovery must stop before any provider call or reservation."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Path(self.temp.name) / "campaign.db"
+        self.now = datetime(2026, 9, 3, 12, 0, tzinfo=timezone.utc)
+        self.reconciliation = recovery_authorization(**recovery_binding_preview())
+        coordinator = CampaignCoordinator(self.db)
+        coordinator.register_run(run_key="explicit-calculator:A", case_id="explicit-calculator", arm="A", run_kind="paired")
+        coordinator.dispatched(coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=1))
+        coordinator.record_reconciliation(self.reconciliation)
+        coordinator.close()
+        apply_recovery_authorization_migration(self.db, approval_reference="approved-auth-v3", human_actor="test-human")
+        self.authorization = recovery_execution_authorization(reconciliation=self.reconciliation, now=self.now)
+        self.calls = []
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def env(self, authorization=None, **overrides):
+        authorization = authorization or self.authorization
+        env = campaign_env(**{
+            RECOVERY_AUTHORIZATION_ENV: json.dumps(self.reconciliation.__dict__),
+            RECOVERY_EXECUTION_AUTHORIZATION_ENV: json.dumps(authorization.__dict__),
+        })
+        env.update(overrides)
+        return env
+
+    def snapshot(self):
+        connection = sqlite3.connect(self.db)
+        try:
+            return (
+                connection.execute("SELECT reservation_key,status,estimated_cost FROM call_reservations ORDER BY reservation_key").fetchall(),
+                connection.execute("SELECT event_type,reservation_key FROM recovery_authorization_events ORDER BY event_id").fetchall(),
+                connection.execute("SELECT COUNT(*) FROM campaign_replacement_links").fetchone()[0],
+            )
+        finally:
+            connection.close()
+
+    def run_recovery(self, env, **kwargs):
+        return run_authorized_recovery(campaign_db_path=self.db, environ=env, provider_factory=lambda config: self.calls.append(config), now_provider=lambda: self.now, **kwargs)
+
+    def assert_refused(self, env, pattern, *, expected_events=()):
+        before = self.snapshot()
+        with self.assertRaisesRegex(CampaignBudgetExceeded, pattern):
+            self.run_recovery(env)
+        self.assertEqual([], self.calls, "provider must not be constructed")
+        after = self.snapshot()
+        self.assertEqual(before[0], after[0], "no reservation may change")
+        self.assertEqual(before[2], after[2], "no replacement link may be created")
+        self.assertEqual(list(expected_events), [event for event, _ in after[1]])
+
+    def with_registered(self):
+        coordinator = CampaignCoordinator(self.db)
+        try:
+            coordinator.register_execution_authorization(self.authorization, self.reconciliation, now=self.now)
+        finally:
+            coordinator.close()
+
+    def test_expired_authorization_is_refused_despite_headroom(self):
+        expired = recovery_execution_authorization(reconciliation=self.reconciliation, now=self.now, issued_at=(self.now - timedelta(minutes=60)).isoformat(), expires_at=self.now.isoformat())
+        self.assert_refused(self.env(expired), "expired")
+
+    def test_revoked_authorization_is_refused_despite_headroom(self):
+        self.with_registered()
+        coordinator = CampaignCoordinator(self.db)
+        try:
+            coordinator.revoke_execution_authorization(self.authorization.authorization_id, actor="test-human", reference_or_reason="stop", occurred_at=self.now.isoformat(), now=self.now)
+        finally:
+            coordinator.close()
+        self.assert_refused(self.env(), "revoked", expected_events=("REVOKED",))
+
+    def test_consumed_authorization_is_refused_despite_headroom(self):
+        self.with_registered()
+        coordinator = CampaignCoordinator(self.db)
+        try:
+            replacement = coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=1, recovery_authorization=self.reconciliation)
+            coordinator.link_replacement(self.reconciliation, replacement)
+            coordinator.consume_and_dispatch(replacement, self.authorization, now=self.now)
+        finally:
+            coordinator.close()
+        before = self.snapshot()
+        self.assertEqual(2, len(before[0]))
+        self.assert_refused(self.env(), "consumed|already complete|manual review", expected_events=("CONSUMED",))
+
+    def test_missing_authorization_or_credentials_or_flag_conflict_are_refused(self):
+        env = self.env()
+        del env[RECOVERY_EXECUTION_AUTHORIZATION_ENV]
+        self.assert_refused(env, RECOVERY_EXECUTION_AUTHORIZATION_ENV)
+        env = self.env()
+        del env[RECOVERY_AUTHORIZATION_ENV]
+        self.assert_refused(env, RECOVERY_AUTHORIZATION_ENV)
+        no_key = self.env()
+        del no_key["OPENAI_API_KEY"]
+        self.assert_refused(no_key, "credentials")
+        self.assert_refused(self.env(**{AUTHORIZATION_ENV: "1"}), "cannot compose")
+        self.assert_refused(self.env(**{RECOVERY_EXECUTION_ENV: "1"}), "legacy")
+
+    def test_execution_authorization_bound_to_another_input_is_refused(self):
+        other = dataclasses.replace(self.authorization, rubric_hash="1" * 64)
+        self.assert_refused(self.env(other), "persisted reconciliation binding")
+
+    def test_recovery_refuses_when_the_reconciled_input_hash_is_not_the_reproducible_one(self):
+        # A reconciliation recorded with an arbitrary blinded-input hash cannot be executed.
+        stale = recovery_authorization()
+        db = Path(self.temp.name) / "stale.db"
+        coordinator = CampaignCoordinator(db)
+        coordinator.register_run(run_key="explicit-calculator:A", case_id="explicit-calculator", arm="A", run_kind="paired")
+        coordinator.dispatched(coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=1))
+        coordinator.record_reconciliation(stale)
+        coordinator.close()
+        apply_recovery_authorization_migration(db, approval_reference="approved-auth-v3", human_actor="test-human")
+        execution = recovery_execution_authorization(reconciliation=stale, now=self.now)
+        env = campaign_env(**{RECOVERY_AUTHORIZATION_ENV: json.dumps(stale.__dict__), RECOVERY_EXECUTION_AUTHORIZATION_ENV: json.dumps(execution.__dict__)})
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "differs from the human-authorized binding"):
+            run_authorized_recovery(campaign_db_path=db, environ=env, provider_factory=lambda config: self.calls.append(config), now_provider=lambda: self.now)
+        self.assertEqual([], self.calls)
+        connection = sqlite3.connect(db)
+        try:
+            self.assertEqual(0, connection.execute("SELECT COUNT(*) FROM recovery_authorization_events").fetchone()[0])
+            self.assertEqual(1, connection.execute("SELECT COUNT(*) FROM call_reservations").fetchone()[0])
+        finally:
+            connection.close()
+
+    def test_recovery_dispatch_guard_rechecks_expiry_flag_and_credentials(self):
+        env = self.env()
+        clock = {"now": self.now}
+        with Spy() as spy:
+            run_authorized_recovery(
+                campaign_db_path=self.db, environ=env, now_provider=lambda: clock["now"],
+                provider_factory=lambda config: CampaignOfflineProvider(config),
+            )
+        self.assertIsNotNone(spy.guard)
+        clock["now"] = self.now + timedelta(minutes=61)
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "expired"):
+            spy.guard()
+        clock["now"] = self.now
+        env[AUTHORIZATION_ENV] = "1"
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "changed before dispatch"):
+            spy.guard()
+        del env[AUTHORIZATION_ENV]
+        key = env.pop("OPENAI_API_KEY")
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "changed before dispatch"):
+            spy.guard()
+        env["OPENAI_API_KEY"] = key
+        env[RECOVERY_EXECUTION_ENV] = "1"
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "changed before dispatch"):
+            spy.guard()
+
+    def test_a_dispatch_failure_is_never_retried_and_consumes_the_authorization(self):
+        class Failing(CampaignOfflineProvider):
+            def execute(self, request):
+                self.requests.append(request)
+                raise RuntimeError("synthetic connection failure")
+
+        holder = {}
+
+        def factory(config):
+            holder["provider"] = Failing(config)
+            return holder["provider"]
+
+        result = run_authorized_recovery(campaign_db_path=self.db, environ=self.env(), provider_factory=factory, now_provider=lambda: self.now)
+        self.assertEqual("RECOVERY_SCOPE_COMPLETE", result["completion_reason"])
+        self.assertIn("terminal_failure", result)
+        self.assertEqual(1, len(holder["provider"].requests))
+        reservations, events, links = self.snapshot()
+        self.assertEqual(("explicit-calculator:A:adversarial_verifier:1:replacement:1", "DISPATCHED"), reservations[1][:2])
+        self.assertEqual(["CONSUMED"], [event for event, _ in events])
+        self.assertEqual(1, links)
+        with self.assertRaises(CampaignBudgetExceeded):
+            run_authorized_recovery(campaign_db_path=self.db, environ=self.env(), provider_factory=factory, now_provider=lambda: self.now)
+        self.assertEqual(1, len(holder["provider"].requests))
+
+    def test_runtime_issued_repair_is_granted_consumed_and_audited(self):
+        class RepairingVerifier(CampaignOfflineProvider):
+            def execute(self, request):
+                if request.role_id == "adversarial_verifier" and request.attempt == 1:
+                    self.requests.append(request)
+                    telemetry = ExecutionTelemetry(self.provider_id, self.config.resolve_model(request.model_tier), 1, request.attempt, 10, 5, 0, .002, 0, 4096, 32000, 100)
+                    return ExecutionResult("success", "offline_invalid_fixture", {"verifier_result": {}}, telemetry)
+                return super().execute(request)
+
+        holder = {}
+
+        def factory(config):
+            holder["provider"] = RepairingVerifier(config)
+            return holder["provider"]
+
+        result = run_authorized_recovery(campaign_db_path=self.db, environ=self.env(), provider_factory=factory, now_provider=lambda: self.now)
+        self.assertEqual("RECOVERY_SCOPE_COMPLETE", result["completion_reason"])
+        self.assertEqual([1, 2], [request.attempt for request in holder["provider"].requests])
+        reservations, events, _ = self.snapshot()
+        self.assertEqual(["CONSUMED", "REPAIR_GRANTED", "REPAIR_CONSUMED"], [event for event, _ in events])
+        self.assertEqual(
+            {"explicit-calculator:A:adversarial_verifier:1": "DISPATCHED", "explicit-calculator:A:adversarial_verifier:1:replacement:1": "FINALIZED", "explicit-calculator:A:adversarial_verifier:2": "FINALIZED"},
+            {key: status for key, status, _ in reservations},
+        )
+        self.assertEqual([], result["campaign"]["out_of_scope_executions"])
+        self.assertEqual("pending", result["run"]["result"]["gate"]["status"])
+
+
+class GateDispositionGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.db = Path(self.temp.name) / "campaign.db"
+        coordinator = CampaignCoordinator(self.db)
+        for index, case in enumerate(("explicit-calculator", "conflicting-rounding", "planned-vs-implemented")):
+            run_key = f"{case}:A"
+            coordinator.register_run(run_key=run_key, case_id=case, arm="A", run_kind="paired")
+            coordinator.complete_run(run_key, self.report(case, f"gate-{index}"))
+        coordinator.register_run(run_key="explicit-calculator:B", case_id="explicit-calculator", arm="B", run_kind="paired")
+        coordinator.close()
+        apply_recovery_authorization_migration(self.db, approval_reference="auth-v3", human_actor="test-human")
+        apply_gate_disposition_migration(self.db, approval_reference="gate-v4", human_actor="test-human")
+        self.coordinator = CampaignCoordinator(self.db)
+        self.addCleanup(self.coordinator.close)
+
+    @staticmethod
+    def report(case, gate_id, *, state="AWAITING_HUMAN", status="pending", scenario=None, arm="A"):
+        return {
+            "scenario": scenario or case, "unblinded_arm": arm,
+            "result": {
+                "workflow": {"state": state, "current_node": "qa_signoff", "run_id": "runtime"},
+                "gate": {"gate_id": gate_id, "gate_type": "qa_signoff", "status": status, "evidence": {"verifier_result": {"artifact_id": "a", "content_hash": "a" * 64}}},
+                "adversarial_verifier": {"verdict": "INSUFFICIENT_EVIDENCE"},
+            },
+        }
+
+    def disposition(self, run_key, **overrides):
+        value = {
+            **self.coordinator.gate_disposition_binding(run_key), "human_actor": "test-human", "decision": "APPROVE",
+            "rationale": "Reviewed.", "decision_reference": f"ref-{run_key}", "decided_at": "2026-09-04T12:00:00+00:00",
+        }
+        value.update(overrides)
+        return CampaignGateDisposition(**value)
+
+    def test_each_decision_maps_to_its_effective_state_and_authorizes_nothing(self):
+        expected = {"APPROVE": "HUMAN_APPROVED", "NEEDS_REWORK": "REWORK_REQUIRED", "REJECT": "REJECTED"}
+        for (run_key, decision), state in zip((("explicit-calculator:A", "APPROVE"), ("conflicting-rounding:A", "NEEDS_REWORK"), ("planned-vs-implemented:A", "REJECT")), expected.values()):
+            self.assertEqual("AWAITING_HUMAN", self.coordinator.effective_gate_state(run_key)["effective_workflow_state"])
+            self.coordinator.record_gate_disposition(self.disposition(run_key, decision=decision))
+            effective = self.coordinator.effective_gate_state(run_key)
+            self.assertEqual(expected[decision], effective["effective_workflow_state"])
+            self.assertEqual(state, effective["effective_workflow_state"])
+            self.assertIs(False, effective["rework_execution_authorized"])
+            self.assertIs(False, effective["provider_execution_authorized"])
+        self.assertEqual(0, self.coordinator.counts()["total"])
+
+    def test_disposition_field_validation(self):
+        base = self.disposition("explicit-calculator:A")
+        base.validate()
+        bad = {
+            "decision": "MAYBE", "stored_gate_status": "approved", "workflow_state": "RUNNING",
+            "gate_evidence_hash": "A" * 64, "report_snapshot_hash": "a" * 63, "verifier_snapshot_hash": None,
+            "gate_id": " ", "human_actor": "", "rationale": " ", "decision_reference": "",
+        }
+        for name, value in bad.items():
+            with self.subTest(name), self.assertRaises(CampaignBudgetExceeded):
+                dataclasses.replace(base, **{name: value}).validate()
+
+    def test_binding_requires_a_completed_pending_gate_with_consistent_identity(self):
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "completed immutable campaign snapshot"):
+            self.coordinator.gate_disposition_binding("explicit-calculator:B")
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "completed immutable campaign snapshot"):
+            self.coordinator.gate_disposition_binding("unknown:run")
+        connection = self.coordinator.connection
+        connection.execute("DROP TRIGGER campaign_runs_report_json_immutable")
+        for state, status, scenario, message in (
+            ("COMPLETE", "pending", None, "pending human gate"),
+            ("AWAITING_HUMAN", "approved", None, "pending human gate"),
+            ("AWAITING_HUMAN", "pending", "other-case", "conflicts with its run record"),
+        ):
+            with self.subTest(state=state, status=status, scenario=scenario):
+                report = self.report("explicit-calculator", "gate-0", state=state, status=status, scenario=scenario)
+                connection.execute("UPDATE campaign_runs SET report_json=? WHERE run_key='explicit-calculator:A'", (json.dumps(report, sort_keys=True, separators=(",", ":")),))
+                connection.commit()
+                with self.assertRaisesRegex(CampaignBudgetExceeded, message):
+                    self.coordinator.gate_disposition_binding("explicit-calculator:A")
+        connection.execute("UPDATE campaign_runs SET report_json='not json' WHERE run_key='explicit-calculator:A'")
+        connection.commit()
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "durable gate evidence"):
+            self.coordinator.gate_disposition_binding("explicit-calculator:A")
+
+    def test_a_gate_receives_at_most_one_disposition_and_failed_attempts_leave_no_record(self):
+        run_key = "explicit-calculator:A"
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "does not match"):
+            self.coordinator.record_gate_disposition(self.disposition(run_key, report_snapshot_hash="0" * 64))
+        self.assertEqual(0, self.coordinator.connection.execute("SELECT COUNT(*) FROM campaign_gate_dispositions").fetchone()[0])
+        self.coordinator.record_gate_disposition(self.disposition(run_key))
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "append-only"):
+            self.coordinator.record_gate_disposition(self.disposition(run_key, decision="REJECT", decision_reference="other-ref"))
+        self.assertEqual(["APPROVE"], [row[0] for row in self.coordinator.connection.execute("SELECT decision FROM campaign_gate_dispositions")])
+
+    def test_recording_requires_the_reviewed_v4_schema(self):
+        db = Path(self.temp.name) / "no-v4.db"
+        coordinator = CampaignCoordinator(db)
+        try:
+            coordinator.register_run(run_key="explicit-calculator:A", case_id="explicit-calculator", arm="A", run_kind="paired")
+            coordinator.complete_run("explicit-calculator:A", self.report("explicit-calculator", "gate-0"))
+            binding = coordinator.gate_disposition_binding("explicit-calculator:A")
+            disposition = CampaignGateDisposition(**binding, human_actor="test-human", decision="APPROVE", rationale="r", decision_reference="x", decided_at="2026-09-04T12:00:00+00:00")
+            with self.assertRaises(CampaignBudgetExceeded):
+                coordinator.record_gate_disposition(disposition)
+        finally:
+            coordinator.close()
+
+
+class RepairGrantDecisionTests(unittest.TestCase):
+    """Only a repairable validation failure of the replacement may open the single repair attempt."""
+
+    INPUTS = {"qa_intake": {"summary": "bounded"}}
+    WORKFLOW = {"workflow_id": "qa-three-tier-demo", "node_id": "adversarial_verify", "input_evidence_manifest": []}
+
+    def run_replacement(self, result):
+        digest = tool.hashlib.sha256(json.dumps(blinded_verifier_context(inputs=self.INPUTS, workflow_context=self.WORKFLOW), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        now = datetime(2026, 9, 3, 12, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "campaign.db"
+            setup = CampaignCoordinator(db)
+            setup.register_run(run_key="explicit-calculator:A", case_id="explicit-calculator", arm="A", run_kind="paired")
+            setup.dispatched(setup.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=1))
+            reconciliation = recovery_authorization(blinded_input_hash=digest)
+            setup.record_reconciliation(reconciliation)
+            setup.close()
+            apply_recovery_authorization_migration(db, approval_reference="approved-auth-v3", human_actor="test-human")
+            execution = recovery_execution_authorization(reconciliation=reconciliation, now=now)
+            coordinator = CampaignCoordinator(db)
+            try:
+                coordinator.register_execution_authorization(execution, reconciliation, now=now)
+
+                class Delegate(_Delegate):
+                    def execute(self, **kwargs):
+                        self.executed += 1
+                        return result
+
+                scope = recovery_execution_scope(execution)
+                wrapper = CampaignBudgetedDispatchExecutor(
+                    Delegate(), coordinator, run_key="explicit-calculator:A", execution_scope=scope,
+                    recovery_authorization=reconciliation, execution_authorization=execution, now_provider=lambda: now,
+                )
+                kwargs = {"role_id": "adversarial_verifier", "task_id": "adversarial_verify", "tier": "high_reasoning", "attempt": 1, "inputs": self.INPUTS, "task_context": {"workflow_context": self.WORKFLOW}}
+                wrapper.prepare_request(**kwargs)
+                wrapper.execute(**kwargs)
+                events = [row[0] for row in coordinator.connection.execute("SELECT event_type FROM recovery_authorization_events ORDER BY event_id")]
+                return events, scope.repair_authorized_from
+            finally:
+                coordinator.close()
+
+    def test_repairable_schema_failure_opens_exactly_one_repair_grant(self):
+        events, source = self.run_replacement({"outcome": "failure", "reason_code": "schema_validation_failed", "telemetry": {"estimated_cost": .01}})
+        self.assertEqual(["CONSUMED", "REPAIR_GRANTED"], events)
+        self.assertIsNotNone(source)
+        events, source = self.run_replacement({"outcome": "failure", "reason_code": "semantic_validation_failed", "semantic_validation": {"repairable": True}, "telemetry": {"estimated_cost": .01}})
+        self.assertEqual(["CONSUMED", "REPAIR_GRANTED"], events)
+
+    def test_non_repairable_or_non_validation_failures_never_open_a_repair(self):
+        for name, result in (
+            ("non-repairable semantic failure", {"outcome": "failure", "reason_code": "semantic_validation_failed", "semantic_validation": {"repairable": False}, "telemetry": {"estimated_cost": .01}}),
+            ("semantic failure without repairability", {"outcome": "failure", "reason_code": "semantic_validation_failed", "semantic_validation": None, "telemetry": {"estimated_cost": .01}}),
+            ("provider error", {"outcome": "failure", "reason_code": "provider_error", "telemetry": {"estimated_cost": .01}}),
+            ("success", {"outcome": "success", "reason_code": "ok", "telemetry": {"estimated_cost": .01}}),
+        ):
+            with self.subTest(name):
+                events, source = self.run_replacement(result)
+                self.assertEqual(["CONSUMED"], events)
+                self.assertIsNone(source)
+
+
+class CoordinatorOpenGuardTests(unittest.TestCase):
+    def test_existing_database_with_an_incomplete_base_schema_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "partial.db"
+            connection = sqlite3.connect(db)
+            connection.execute("CREATE TABLE call_reservations(reservation_key TEXT PRIMARY KEY)")
+            connection.commit()
+            connection.close()
+            with self.assertRaisesRegex(CampaignBudgetExceeded, "incomplete base schema"):
+                CampaignCoordinator(db)
+
+    def test_existing_database_without_reviewed_migrations_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "base-only.db"
+            connection = sqlite3.connect(db)
+            connection.executescript(
+                "CREATE TABLE campaign_runs(run_key TEXT PRIMARY KEY);"
+                "CREATE TABLE call_reservations(reservation_key TEXT PRIMARY KEY);"
+            )
+            connection.close()
+            with self.assertRaisesRegex(CampaignBudgetExceeded, "separately authorized recovery migration"):
+                CampaignCoordinator(db)
+
+
+if __name__ == "__main__":
+    unittest.main()
