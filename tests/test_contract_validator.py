@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -129,6 +130,25 @@ class ContractValidatorTests(unittest.TestCase):
             path.write_text('{"workflow_id": "one", "workflow_id": "two"}', encoding="utf-8")
             with self.assertRaises(ContractError):
                 load_json(path)
+
+    def test_unknown_contracts_schema_version_is_reported_by_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copytree(ROOT / ".agents", root / ".agents")
+            for relative in {self.registry[key] for key in self.registry if key.endswith("_file") and isinstance(self.registry[key], str)}:
+                if (ROOT / relative).is_file() and not (root / relative).exists():
+                    (root / relative).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy(ROOT / relative, root / relative)
+            registry = copy.deepcopy(self.registry)
+            contracts_path = root / registry["artifact_contracts_file"]
+            document = json.loads(contracts_path.read_text(encoding="utf-8"))
+            document["schema_version"] = "artifact-contracts/v99"
+            contracts_path.write_text(json.dumps(document), encoding="utf-8")
+            errors = validate_registry_data(root, registry, copy.deepcopy(self.workflows))
+        self.assertTrue(
+            any("unsupported schema version" in error and "artifact-contracts/v99" in error for error in errors),
+            errors,
+        )
 
     def test_skill_front_matter_requires_exact_delimiters(self):
         for definition in self.registry["skills"].values():
