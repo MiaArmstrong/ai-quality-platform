@@ -72,12 +72,11 @@ class ProviderRoleExecutor:
             }
         semantic_validation = None
         if not canonical_errors:
-            role = self.compiler.compiled.registry["agents"][role_id]
             semantic_validation = self.semantic_validator.validate(
                 role_id=role_id,
                 outcome=result.outcome,
                 artifacts=result.artifacts,
-                escalation_available=role.get("escalation_tier") is not None,
+                escalation_available=bool(task_context.get("escalation_available", False)),
             )
             if semantic_validation.status == "INVALID":
                 return {

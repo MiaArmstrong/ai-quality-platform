@@ -122,7 +122,8 @@ def validate_registry_data(root: Path, registry: dict[str, Any], workflow_docume
     if schema_path.is_file():
         errors.extend(_schema_errors(registry, load_json(schema_path), "registry"))
 
-    tiers = set(registry.get("enums", {}).get("tiers", []))
+    tier_order = list(registry.get("enums", {}).get("tiers", []))
+    tiers = set(tier_order)
     verdicts = registry.get("enums", {}).get("verifier_verdicts", [])
     gate_types = set(registry.get("enums", {}).get("gate_types", []))
     command_categories = registry.get("enums", {}).get("command_categories", [])
@@ -291,6 +292,22 @@ def validate_registry_data(root: Path, registry: dict[str, Any], workflow_docume
         for node in nodes:
             if node.get("type") == "task" and node.get("role_id") not in roles:
                 errors.append(f"workflow {workflow_id}: node {node.get('id')} references unknown role {node.get('role_id')}")
+            if node.get("type") == "task" and node.get("role_id") in roles:
+                role = roles[node["role_id"]]
+                routing = node.get("routing")
+                if routing is not None:
+                    initial = routing.get("initial_tier")
+                    escalation = routing.get("escalation_tier")
+                    if initial not in tiers:
+                        errors.append(f"workflow {workflow_id}: node {node.get('id')} routing has unknown initial tier {initial}")
+                    if escalation is not None and escalation not in tiers:
+                        errors.append(f"workflow {workflow_id}: node {node.get('id')} routing has unknown escalation tier {escalation}")
+                    if initial in tiers and escalation in tiers:
+                        allowed = registry.get("routing_policy", {}).get("allowed_transitions", {}).get(initial, [])
+                        if escalation not in allowed:
+                            errors.append(f"workflow {workflow_id}: node {node.get('id')} tier transition {initial} -> {escalation} is not allowed")
+                        if tier_order.index(escalation) <= tier_order.index(initial):
+                            errors.append(f"workflow {workflow_id}: node {node.get('id')} escalation must move to a higher tier: {initial} -> {escalation}")
             if node.get("type") == "gate":
                 gate_type = node.get("gate_type")
                 present_gates.add(gate_type)

@@ -20,6 +20,15 @@
       "properties": {
         "id": {"$ref": "#/$defs/id"}, "type": {"enum": ["task", "gate", "state", "terminal"]},
         "role_id": {"$ref": "#/$defs/id"}, "gate_type": {"$ref": "#/$defs/id"},
+        "routing": {
+          "type": "object",
+          "required": ["initial_tier", "escalation_tier"],
+          "properties": {
+            "initial_tier": {"$ref": "#/$defs/id"},
+            "escalation_tier": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]}
+          },
+          "additionalProperties": false
+        },
         "state": {"enum": ["CREATED", "CONTEXT_READY", "ROUTED", "RUNNING", "VERIFYING", "AWAITING_HUMAN", "REWORK_REQUIRED", "BLOCKED", "COMPLETED", "FAILED", "CANCELLED", "INSUFFICIENT_EVIDENCE"]},
         "requires": {"$ref": "#/$defs/artifacts"}, "produces": {"$ref": "#/$defs/artifacts"},
         "actions": {"type": "array", "items": {"type": "object", "required": ["capability", "resource"], "properties": {"capability": {"type": "string"}, "resource": {"type": "string"}, "command_category": {"type": "string"}, "external_system_category": {"type": "string"}}, "additionalProperties": false}}
@@ -27,7 +36,8 @@
       "allOf": [
         {"if": {"properties": {"type": {"const": "task"}}}, "then": {"required": ["role_id"], "not": {"required": ["gate_type"]}}},
         {"if": {"properties": {"type": {"const": "gate"}}}, "then": {"required": ["gate_type"], "not": {"required": ["role_id"]}}},
-        {"if": {"properties": {"type": {"enum": ["state", "terminal"]}}}, "then": {"required": ["state"], "not": {"anyOf": [{"required": ["role_id"]}, {"required": ["gate_type"]}]}}}
+        {"if": {"properties": {"type": {"enum": ["state", "terminal"]}}}, "then": {"required": ["state"], "not": {"anyOf": [{"required": ["role_id"]}, {"required": ["gate_type"]}, {"required": ["routing"]}]}}},
+        {"if": {"properties": {"type": {"const": "gate"}}}, "then": {"not": {"required": ["routing"]}}}
       ],
       "additionalProperties": false
     },

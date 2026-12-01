@@ -41,6 +41,10 @@ Roles select provider-neutral tiers: `economy`, `standard`, or
 Selected provider-backed roles use the provider-neutral executor; other roles
 remain deterministic mocks.
 
+Task nodes may override a role's logical initial and escalation tiers. The
+compiler validates the transition, and the resulting effective policy drives
+routing, escalation, semantic availability, and telemetry.
+
 ## Validation chain
 
 Provider responses pass through this acceptance sequence:

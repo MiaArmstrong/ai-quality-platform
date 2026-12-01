@@ -295,12 +295,19 @@ class OrchestrationEngine:
             self._artifact(run_id, artifact_type, node["id"], content)
 
     def _route(self, run_id: str, node: dict[str, Any], attempt: int, requested: str | None = None, reason: str="role_default") -> str:
-        role=self.compiled.registry["agents"][node["role_id"]]; default=role["default_tier"]; selected=requested or default
+        default, _ = self._effective_routing(node); selected=requested or default
         transition="none" if selected==default else ("escalate" if self.compiled.registry["enums"]["tiers"].index(selected)>self.compiled.registry["enums"]["tiers"].index(default) else "deescalate")
         self._route_details[(node["id"], attempt)] = (transition, reason)
         self.store.connection.execute("INSERT INTO routing_events(run_id,workflow_id,task_id,role_id,requested_tier,selected_tier,reason_code,transition,attempt,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",(run_id,self.workflow_id,node["id"],node["role_id"],default,selected,reason,transition,attempt,utcnow()))
         self.store.event(run_id,"routing_decision",node["id"],node["id"],role_id=node["role_id"],requested_tier=default,selected_tier=selected,reason_code=reason,transition=transition,attempt=attempt)
         return selected
+
+    def _effective_routing(self, node: dict[str, Any]) -> tuple[str, str | None]:
+        role = self.compiled.registry["agents"][node["role_id"]]
+        routing = node.get("routing")
+        if routing is None:
+            return role["default_tier"], role.get("escalation_tier")
+        return routing["initial_tier"], routing.get("escalation_tier")
 
     def _execute_task(self, run_id: str, node: dict[str, Any]) -> None:
         unresolved = self.store.connection.execute(
@@ -319,7 +326,10 @@ class OrchestrationEngine:
         escalation_count = 0
         while True:
             started=utcnow(); self.store.connection.execute("INSERT INTO task_attempts VALUES(?,?,?,?,?,?,?,?,?)",(run_id,node["id"],attempt,node["role_id"],tier,"RUNNING",None,started,None))
-            context={"workflow_run_id": run_id, "workflow_context": {"workflow_id": self.workflow_id, "workflow_run_id": run_id, "node_id": node["id"]}}
+            _, effective_escalation_tier = self._effective_routing(node)
+            tiers = list(self.compiled.registry["enums"]["tiers"])
+            escalation_available = effective_escalation_tier is not None and tiers.index(effective_escalation_tier) > tiers.index(tier) and escalation_count < self.MAX_ESCALATIONS
+            context={"workflow_run_id": run_id, "workflow_context": {"workflow_id": self.workflow_id, "workflow_run_id": run_id, "node_id": node["id"]}, "escalation_available": escalation_available}
             if repair_context: context["repair_context"] = repair_context
             inputs = self._inputs(run_id, node, context)
             audit_start=len(self.authorization.audit_log)
@@ -394,7 +404,7 @@ class OrchestrationEngine:
                 if descriptor:
                     self.store.connection.execute("UPDATE provider_attempts SET final_task_outcome='escalate' WHERE correlation_id=?",(correlation_id,))
                 self.store.connection.execute("UPDATE task_attempts SET status='ESCALATED',outcome=?,finished_at=? WHERE run_id=? AND node_id=? AND attempt=?",(outcome,utcnow(),run_id,node["id"],attempt))
-                target=self.compiled.registry["agents"][node["role_id"]].get("escalation_tier")
+                target=effective_escalation_tier
                 tiers=list(self.compiled.registry["enums"]["tiers"])
                 if not target or tiers.index(target) <= tiers.index(tier) or escalation_count >= self.MAX_ESCALATIONS:
                     self.store.connection.execute("UPDATE task_attempts SET status='INSUFFICIENT_EVIDENCE',outcome='impossible_escalation',finished_at=? WHERE run_id=? AND node_id=? AND attempt=?",(utcnow(),run_id,node["id"],attempt))
