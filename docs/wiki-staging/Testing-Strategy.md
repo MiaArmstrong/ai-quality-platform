@@ -11,7 +11,8 @@ IDs or transitions.
 
 Deterministic mocks test workflow transitions, authorization, gates, persistence,
 routing, provider adaptation, canonical and semantic validation, repair,
-redaction, and crash recovery without provider network calls.
+redaction, and crash recovery without provider network calls. The merged
+multi-role provider workflow remains a regression baseline.
 
 The offline `qa-three-tier-demo` infrastructure adds a controlled three-case
 pilot dataset with independent gold rubrics, seeded arm ordering, blinded
