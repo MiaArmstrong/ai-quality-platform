@@ -153,10 +153,18 @@ It installs `requirements-dev.txt` only, then runs:
 
 ```text
 python tools/validate_contracts.py
+python tools/check_forbidden_paths.py
 python -m compileall -q orchestration tools tests
 python tools/run_offline_tests.py --min-tests $MIN_TESTS --results-file <runner temp>/offline-test-results.json
 python tools/run_offline_tests.py --min-tests $MIN_TESTS --check-results <runner temp>/offline-test-results.json
 ```
+
+`tools/check_forbidden_paths.py` is a separate, offline step that fails when
+`git ls-files` contains private review material (a `.portfolio-review/`
+directory at any depth) or `.env`-style files (`.env`, `.env.*`, at any depth;
+`.env.example` and `.env.template` are allowed). `.gitignore` is the first line
+of defense; the guard is the backstop for force-added files. The pattern list
+lives only in that script.
 
 `tools/run_offline_tests.py` uses the same discovery as
 `python -m unittest discover -s tests -v`, prints one line

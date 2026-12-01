@@ -26,6 +26,10 @@ junit.xml
 !.env.example
 !.env.template
 
+# Private review material must never be committed (kept outside the repo;
+# tools/check_forbidden_paths.py is the CI backstop for force-added files)
+.portfolio-review/
+
 # Runtime persistence and generated artifacts
 *.db
 *.db-journal
