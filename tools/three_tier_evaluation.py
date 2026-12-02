@@ -4,12 +4,14 @@ This module supplies fixture loading, campaign budgeting, cost preflight,
 blinding checks, and bounded comparison metrics.  Every mode except `--run` and
 `--run-recovery` is offline: `--preflight-only` and the migration, binding and
 reporting commands never call a provider.  `--run` and `--run-recovery` can start
-real provider execution, but they refuse unless every guard passes: the explicit
-authorization environment variable (an API key alone never authorizes), an
-explicit persistent campaign database, `service_tier=default`, complete pricing
-and token budgets, a derived conservative cost ceiling within the authorized
-spend, and, for recovery, a separate unexpired, unrevoked, unconsumed execution
-authorization.  Tests exercise only a synthetic offline provider.
+real provider execution, but they refuse unless every guard passes.  `--run`
+requires the explicit authorization environment variable (an API key alone never
+authorizes).  `--run-recovery` is a separate command that REFUSES that campaign
+flag and instead requires a persisted reconciliation and a separate unexpired,
+unrevoked, unconsumed execution authorization.  Both require an explicit
+persistent campaign database, `service_tier=default`, complete pricing and token
+budgets, and a derived conservative cost ceiling within the authorized spend.
+Tests exercise only a synthetic offline provider.
 """
 
 from __future__ import annotations

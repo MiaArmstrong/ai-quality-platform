@@ -1013,7 +1013,18 @@ class AuthorizationLifecycleGuardTests(unittest.TestCase):
         self.assertFalse(check["recovery_execution_authorized"])
         self.assertIn("authorization-v3 migration", " ".join(check["recovery_execution_errors"]))
 
-    def test_recovery_preflight_reports_each_terminal_persisted_state(self):
+    def test_recovery_preflight_reports_revoked_and_expired_states(self):
+        self.coordinator.register_execution_authorization(self.authorization, self.reconciliation, now=self.now)
+        self.assertEqual("ACTIVE", recovery_execution_preflight(self.env(), self.db, now=self.now)["authorization_persistent_state"])
+        expired = recovery_execution_preflight(self.env(), self.db, now=self.now + timedelta(minutes=60))
+        self.assertFalse(expired["recovery_execution_authorized"])
+        self.assertIn("expired", " ".join(expired["recovery_execution_errors"]))
+        self.revoke()
+        revoked = recovery_execution_preflight(self.env(), self.db, now=self.now)
+        self.assertEqual("REVOKED", revoked["authorization_persistent_state"])
+        self.assertFalse(revoked["recovery_execution_authorized"])
+
+    def test_recovery_preflight_reports_active_and_consumed_states(self):
         self.coordinator.register_execution_authorization(self.authorization, self.reconciliation, now=self.now)
         self.assertEqual("ACTIVE", recovery_execution_preflight(self.env(), self.db, now=self.now)["authorization_persistent_state"])
         replacement = self.register_and_reserve_linked_after_registration()
@@ -1167,6 +1178,8 @@ class RecoveryRunnerRefusalTests(unittest.TestCase):
                 connection.execute("SELECT reservation_key,status,estimated_cost FROM call_reservations ORDER BY reservation_key").fetchall(),
                 connection.execute("SELECT event_type,reservation_key FROM recovery_authorization_events ORDER BY event_id").fetchall(),
                 connection.execute("SELECT COUNT(*) FROM campaign_replacement_links").fetchone()[0],
+                connection.execute("SELECT authorization_id,payload_hash FROM recovery_execution_authorizations ORDER BY authorization_id").fetchall(),
+                connection.execute("SELECT run_key,status,report_json FROM campaign_runs ORDER BY run_key").fetchall(),
             )
         finally:
             connection.close()
@@ -1182,6 +1195,8 @@ class RecoveryRunnerRefusalTests(unittest.TestCase):
         after = self.snapshot()
         self.assertEqual(before[0], after[0], "no reservation may change")
         self.assertEqual(before[2], after[2], "no replacement link may be created")
+        self.assertEqual(before[3], after[3], "no authorization may be registered")
+        self.assertEqual(before[4], after[4], "no campaign run may change")
         self.assertEqual(list(expected_events), [event for event, _ in after[1]])
 
     def with_registered(self):
@@ -1281,6 +1296,55 @@ class RecoveryRunnerRefusalTests(unittest.TestCase):
         with self.assertRaisesRegex(CampaignBudgetExceeded, "changed before dispatch"):
             spy.guard()
 
+    def test_static_state_changed_after_preflight_is_refused_by_the_dispatch_guard(self):
+        for name, change in (("service tier", {"AQP_OPENAI_SERVICE_TIER": "auto"}), ("spend", {SPEND_AUTHORIZATION_ENV: "1.00"})):
+            with self.subTest(name):
+                env = self.env()
+                holder = {}
+
+                def factory(config):
+                    env.update(change)  # state changes after preflight, before the first dispatch
+                    holder["provider"] = CampaignOfflineProvider(config)
+                    return holder["provider"]
+
+                with tempfile.TemporaryDirectory() as directory:
+                    db = Path(directory) / "campaign.db"
+                    db.write_bytes(self.db.read_bytes())
+                    with Spy() as spy:
+                        result = run_authorized_recovery(campaign_db_path=db, environ=env, provider_factory=factory, now_provider=lambda: self.now)
+                    self.assertIn("terminal_failure", result)
+                    self.assertEqual([], holder["provider"].requests, "provider must not be called")
+                    with self.assertRaisesRegex(CampaignBudgetExceeded, "recovery dispatch guard refused"):
+                        spy.guard()
+                    connection = sqlite3.connect(db)
+                    try:
+                        statuses = {row[0]: row[1] for row in connection.execute("SELECT reservation_key,status FROM call_reservations")}
+                        events = connection.execute("SELECT COUNT(*) FROM recovery_authorization_events").fetchone()[0]
+                    finally:
+                        connection.close()
+                    self.assertEqual("DISPATCHED", statuses["explicit-calculator:A:adversarial_verifier:1"])
+                    replacement = [status for key, status in statuses.items() if ":replacement:" in key]
+                    self.assertNotIn("DISPATCHED", replacement)
+                    self.assertNotIn("FINALIZED", replacement)
+                    self.assertEqual(0, events, "authorization must not be consumed")
+                env = self.env()
+
+    def test_fresh_authorization_replay_after_a_failed_recovery_registers_nothing(self):
+        class Failing(CampaignOfflineProvider):
+            def execute(self, request):
+                self.requests.append(request)
+                raise RuntimeError("synthetic connection failure")
+
+        run_authorized_recovery(campaign_db_path=self.db, environ=self.env(), provider_factory=lambda config: Failing(config), now_provider=lambda: self.now)
+        later = self.now + timedelta(minutes=1)
+        fresh = recovery_execution_authorization(reconciliation=self.reconciliation, now=later, authorization_id="recovery-execution-auth-002")
+        before = self.snapshot()
+        with self.assertRaises(CampaignBudgetExceeded):
+            run_authorized_recovery(campaign_db_path=self.db, environ=self.env(fresh), provider_factory=lambda config: self.calls.append(config), now_provider=lambda: later)
+        after = self.snapshot()
+        self.assertEqual(1, len(after[3]))
+        self.assertEqual(before, after)
+
     def test_a_dispatch_failure_is_never_retried_and_consumes_the_authorization(self):
         class Failing(CampaignOfflineProvider):
             def execute(self, request):
@@ -1297,7 +1361,7 @@ class RecoveryRunnerRefusalTests(unittest.TestCase):
         self.assertEqual("RECOVERY_SCOPE_COMPLETE", result["completion_reason"])
         self.assertIn("terminal_failure", result)
         self.assertEqual(1, len(holder["provider"].requests))
-        reservations, events, links = self.snapshot()
+        reservations, events, links, *_ = self.snapshot()
         self.assertEqual(("explicit-calculator:A:adversarial_verifier:1:replacement:1", "DISPATCHED"), reservations[1][:2])
         self.assertEqual(["CONSUMED"], [event for event, _ in events])
         self.assertEqual(1, links)
@@ -1323,7 +1387,7 @@ class RecoveryRunnerRefusalTests(unittest.TestCase):
         result = run_authorized_recovery(campaign_db_path=self.db, environ=self.env(), provider_factory=factory, now_provider=lambda: self.now)
         self.assertEqual("RECOVERY_SCOPE_COMPLETE", result["completion_reason"])
         self.assertEqual([1, 2], [request.attempt for request in holder["provider"].requests])
-        reservations, events, _ = self.snapshot()
+        reservations, events, *_ = self.snapshot()
         self.assertEqual(["CONSUMED", "REPAIR_GRANTED", "REPAIR_CONSUMED"], [event for event, _ in events])
         self.assertEqual(
             {"explicit-calculator:A:adversarial_verifier:1": "DISPATCHED", "explicit-calculator:A:adversarial_verifier:1:replacement:1": "FINALIZED", "explicit-calculator:A:adversarial_verifier:2": "FINALIZED"},
@@ -1415,6 +1479,18 @@ class GateDispositionGuardTests(unittest.TestCase):
         connection.commit()
         with self.assertRaisesRegex(CampaignBudgetExceeded, "durable gate evidence"):
             self.coordinator.gate_disposition_binding("explicit-calculator:A")
+
+    def test_effective_state_rejects_a_second_disposition_row_after_index_bypass(self):
+        run_key = "explicit-calculator:A"
+        self.coordinator.record_gate_disposition(self.disposition(run_key))
+        connection = self.coordinator.connection
+        connection.execute("DROP INDEX campaign_gate_dispositions_run")
+        row = dict(connection.execute("SELECT * FROM campaign_gate_dispositions").fetchone())
+        row.update(gate_id="forged-gate", decision="REJECT", decision_reference="forged-ref")
+        connection.execute(f"INSERT INTO campaign_gate_dispositions({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
+        connection.commit()
+        with self.assertRaisesRegex(CampaignBudgetExceeded, "conflicting gate dispositions"):
+            self.coordinator.effective_gate_state(run_key)
 
     def test_a_gate_receives_at_most_one_disposition_and_failed_attempts_leave_no_record(self):
         run_key = "explicit-calculator:A"
