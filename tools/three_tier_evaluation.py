@@ -556,6 +556,11 @@ def _existing_campaign_state(path: Path | None, authorized_spend: float | None, 
     return {"actual_observed_cost": observed, "observed_cost_complete": complete, "remaining_authorized_spend": remaining, "reservation_count": len(rows), "reservations_by_tier": counts, "recovery_authorized": reconciliation is not None, "conservative_unresolved_exposure": unresolved_exposure}, errors
 
 
+def input_estimator_available() -> bool:
+    """Whether the optional tiktoken input-token estimator can be imported."""
+    return importlib.util.find_spec("tiktoken") is not None
+
+
 def campaign_preflight(
     environ: Mapping[str, str] | None = None,
     *,
@@ -610,7 +615,7 @@ def campaign_preflight(
     except Exception as exc:
         structured_output_compatible = False
         errors.append(f"structured output incompatible: {exc}")
-    estimator_available = importlib.util.find_spec("tiktoken") is not None
+    estimator_available = input_estimator_available()
     if not estimator_available:
         errors.append("tiktoken estimator is unavailable")
     workflow = compiled.workflows[WORKFLOW_ID]
@@ -629,7 +634,10 @@ def campaign_preflight(
         if not math.isfinite(spend_authorization) or spend_authorization < 0:
             raise ValueError
     except (TypeError, ValueError):
-        if run_requested:
+        # A non-finite or malformed value must never survive as an authorization,
+        # whatever the mode; an absent value is an error only for execution requests.
+        spend_authorization = None
+        if run_requested or env.get(SPEND_AUTHORIZATION_ENV):
             execution_errors.append(f"real campaign requires finite non-negative {SPEND_AUTHORIZATION_ENV}")
     if ceiling is not None and spend_authorization is not None and ceiling > spend_authorization:
         execution_errors.append("derived conservative campaign ceiling exceeds authorized campaign spend")
@@ -640,7 +648,7 @@ def campaign_preflight(
         if spend_authorization is None or recovery_authorization.revised_conservative_exposure > spend_authorization:
             execution_errors.append("recovery conservative exposure exceeds authorized campaign spend")
     if run_requested and not env.get(provider["api_key_env"]):
-        execution_errors.append(f"real campaign credentials are unavailable in {provider['api_key_env']}; credentials do not grant execution authorization")
+        execution_errors.append("real campaign credentials are unavailable in the provider API key environment variable; credentials do not grant execution authorization")
     campaign_state, campaign_state_errors = _existing_campaign_state(campaign_db_path, spend_authorization, recovery_authorization)
     execution_errors.extend(campaign_state_errors)
     execution_authorized = run_requested and not preflight_only and flag_enabled and not errors and not execution_errors
@@ -2179,6 +2187,32 @@ def run_authorized_recovery(
         coordinator.close()
 
 
+PUBLIC_PREFLIGHT_FIELDS = (
+    "workflow_id", "execution_authorized", "authorization_flag_configured", "authorization_flag_env", "preflight_only",
+    "campaign_db_configured", "campaign_db_path", "pilot_case_ids", "expansion_case_ids", "expansion_authorized",
+    "maximum_provider_calls", "recovery_maximum_provider_calls", "maximum_calls_by_cost_maximizing_legal_model_mix",
+    "legal_call_mix_options", "maximum_individual_calls_by_model_across_legal_paths", "recovery_maximum_sol_calls",
+    "recovery_conservative_campaign_exposure", "legal_paths", "per_call_conservative_cost",
+    "conservative_campaign_cost_ceiling", "derived_conservative_ceiling", "authorized_spend_ceiling",
+    "actual_observed_cost", "observed_cost_complete", "remaining_authorized_spend", "reservation_count",
+    "reservations_by_tier", "recovery_authorized", "conservative_unresolved_exposure",
+    "maximum_compiled_input_tokens_per_request", "maximum_output_tokens_per_request", "conservative_cost_assumption",
+    "provider_tools", "outward_actions", "store", "temporary_run_storage", "sanitized_bounded_reporting",
+    "stops_at_gate", "pricing_configured", "pricing_models", "input_estimator_available",
+    "structured_output_compatible", "configured_service_tier", "effective_service_tier",
+    "standard_pricing_guaranteed", "safety_errors", "execution_errors", "safety_budgets_enforced",
+)
+
+
+def public_preflight(check: Mapping[str, Any]) -> dict[str, Any]:
+    """Explicit allow-list of the non-secret preflight fields that may be printed."""
+    return {name: check[name] for name in PUBLIC_PREFLIGHT_FIELDS if name in check}
+
+
+def public_campaign_result(result: Mapping[str, Any]) -> dict[str, Any]:
+    return {"preflight": public_preflight(result["preflight"]), "runs": result["runs"], "campaign": result["campaign"]}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -2311,7 +2345,7 @@ def main() -> int:
             coordinator.close()
         return 0
     check = campaign_preflight(campaign_db_path=args.campaign_db, run_requested=args.run, preflight_only=args.preflight_only)
-    print(json.dumps({"preflight": check, "plan": paired_plan(SEED)}, indent=2, sort_keys=True))
+    print(json.dumps({"preflight": public_preflight(check), "plan": paired_plan(SEED)}, indent=2, sort_keys=True))
     if args.preflight_only:
         return 0
     try:
@@ -2319,7 +2353,7 @@ def main() -> int:
         result = run_authorized_campaign(campaign_db_path=args.campaign_db, environ=os.environ)
     except CampaignBudgetExceeded as exc:
         raise SystemExit(str(exc)) from None
-    print(json.dumps({"campaign_result": result}, indent=2, sort_keys=True))
+    print(json.dumps({"campaign_result": public_campaign_result(result)}, indent=2, sort_keys=True))
     return 0
 
 

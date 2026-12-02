@@ -22,6 +22,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from orchestration.providers.base import ExecutionResult, ExecutionTelemetry
+from tests.three_tier_support import estimator_patch
 from tests.test_three_tier_evaluation import (
     CampaignOfflineProvider,
     campaign_env,
@@ -61,6 +62,18 @@ from tools.three_tier_evaluation import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+_ESTIMATOR = estimator_patch(True)
+
+
+def setUpModule():
+    _ESTIMATOR.start()
+
+
+def tearDownModule():
+    _ESTIMATOR.stop()
+
 MODELS = {"economy": "gpt-5.6-luna", "standard": "gpt-5.6-terra", "high_reasoning": "gpt-5.6-sol"}
 
 
@@ -165,6 +178,13 @@ class RunnerDispatchFlagTests(unittest.TestCase):
         for name, value in inputs.items():
             with self.subTest(name):
                 self.assertIn("refuses recovery authorization", self.refused(flagged_env(**{name: value})))
+
+    def test_runner_refuses_when_the_token_estimator_is_unavailable(self):
+        with estimator_patch(False):
+            check = campaign_preflight(flagged_env(), campaign_db_path=Path("unused.db"), run_requested=True, preflight_only=False)
+            self.assertFalse(check["execution_authorized"])
+            self.assertIn("tiktoken estimator is unavailable", check["safety_errors"])
+            self.assertIn("tiktoken estimator is unavailable", self.refused(flagged_env()))
 
     def test_runner_refuses_flag_without_api_key(self):
         env = flagged_env()
@@ -1245,6 +1265,36 @@ class RecoveryRunnerRefusalTests(unittest.TestCase):
         self.assert_refused(self.env(**{AUTHORIZATION_ENV: "1"}), "cannot compose")
         self.assert_refused(self.env(**{RECOVERY_EXECUTION_ENV: "1"}), "legacy")
 
+    def test_recovery_is_refused_when_the_token_estimator_is_unavailable(self):
+        with estimator_patch(False):
+            check = recovery_execution_preflight(self.env(), self.db, now=self.now)
+            self.assertFalse(check["recovery_execution_authorized"])
+            self.assertIn("tiktoken estimator is unavailable", check["recovery_execution_errors"])
+            self.assert_refused(self.env(), "tiktoken estimator is unavailable")
+
+    def test_non_finite_or_malformed_spend_is_refused_by_recovery_preflight_and_dispatch_guard(self):
+        for value in ("nan", "NaN", "inf", "-inf", "-1", "abc"):
+            with self.subTest(value=value):
+                env = self.env(**{SPEND_AUTHORIZATION_ENV: value})
+                check = recovery_execution_preflight(env, self.db, now=self.now)
+                self.assertFalse(check["recovery_execution_authorized"])
+                self.assertIn("finite non-negative", " ".join(check["recovery_execution_errors"]))
+                self.assertIsNone(check["authorized_spend_ceiling"])
+                self.assert_refused(env, "finite non-negative")
+        # Dispatch guard: the value turns non-finite after preflight passed.
+        for value in ("nan", "inf", "-inf", "abc"):
+            with self.subTest(guard=value):
+                env = self.env()
+                with Spy() as spy:
+                    run_authorized_recovery(
+                        campaign_db_path=self.db, environ=env, now_provider=lambda: self.now,
+                        provider_factory=lambda config: CampaignOfflineProvider(config),
+                    )
+                env[SPEND_AUTHORIZATION_ENV] = value
+                with self.assertRaisesRegex(CampaignBudgetExceeded, "recovery dispatch guard refused.*finite non-negative"):
+                    spy.guard()
+                self.tearDown(); self.setUp()
+
     def test_execution_authorization_bound_to_another_input_is_refused(self):
         other = dataclasses.replace(self.authorization, rubric_hash="1" * 64)
         self.assert_refused(self.env(other), "persisted reconciliation binding")
@@ -1599,6 +1649,43 @@ class CoordinatorOpenGuardTests(unittest.TestCase):
             connection.close()
             with self.assertRaisesRegex(CampaignBudgetExceeded, "separately authorized recovery migration"):
                 CampaignCoordinator(db)
+
+
+class PrintedOutputSecrecyTests(unittest.TestCase):
+    CANARY = "CANARY-SECRET-9f3a"
+
+    def test_preflight_fields_are_an_allow_list_covering_everything_the_preflight_reports(self):
+        check = campaign_preflight(flagged_env())
+        self.assertEqual(set(check), set(tool.PUBLIC_PREFLIGHT_FIELDS) & set(check))
+        self.assertEqual({"mystery": 1}.keys() & set(tool.public_preflight({**check, "mystery": 1})), set())
+
+    def test_cli_output_never_contains_credentials_or_authorization_payloads(self):
+        env = flagged_env(OPENAI_API_KEY=self.CANARY, AQP_UNRELATED_PASSWORD=self.CANARY)
+        del env["OPENAI_API_KEY"]
+        env["OPENAI_API_KEY"] = self.CANARY
+        env[RECOVERY_AUTHORIZATION_ENV] = json.dumps({"human_actor": self.CANARY})
+        for argv in (["--preflight-only"], ["--run"]):
+            with self.subTest(argv=argv), tempfile.TemporaryDirectory() as directory:
+                out = io.StringIO()
+                with patch.dict("os.environ", env, clear=True), patch.object(
+                    sys, "argv", ["three_tier_evaluation.py", *argv, "--campaign-db", str(Path(directory) / "c.db")]
+                ), patch.object(tool, "OpenAIProvider") as provider, contextlib.redirect_stdout(out):
+                    try:
+                        campaign_main()
+                    except SystemExit as exit_:
+                        out.write(str(exit_))
+                provider.assert_not_called()
+                self.assertNotIn(self.CANARY, out.getvalue())
+                self.assertIn("preflight", out.getvalue())
+
+    def test_campaign_result_output_never_contains_credentials(self):
+        env = flagged_env()
+        env["OPENAI_API_KEY"] = self.CANARY
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_authorized_campaign(campaign_db_path=Path(directory) / "c.db", environ=env, provider_factory=lambda config: CampaignOfflineProvider(config))
+        printed = json.dumps(tool.public_campaign_result(result), sort_keys=True)
+        self.assertNotIn(self.CANARY, printed)
+        self.assertEqual(7, len(json.loads(printed)["runs"]))
 
 
 if __name__ == "__main__":

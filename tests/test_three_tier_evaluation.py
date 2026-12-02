@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 from orchestration.providers.base import ExecutionResult, ExecutionTelemetry
 from orchestration.runtime import content_hash
+from tests.three_tier_support import estimator_patch
 from tests.qa_intake_support import inputs_for, manifest_for, ref, valid_intake, verifier_result
 from tools.three_tier_evaluation import (
     AUTHORIZATION_ENV,
@@ -64,6 +65,18 @@ from tools.three_tier_evaluation import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+_ESTIMATOR = estimator_patch(True)
+
+
+def setUpModule():
+    _ESTIMATOR.start()
+
+
+def tearDownModule():
+    _ESTIMATOR.stop()
+
 
 
 def campaign_env(**overrides):
