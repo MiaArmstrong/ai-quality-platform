@@ -48,6 +48,7 @@ from tools.demo_multi_role_provider import DeterministicQAIntakeExecutor, saniti
 
 
 WORKFLOW_ID = "qa-three-tier-demo"
+FAILED_RUN_STATUS = "FAILED_INCOMPLETE"
 FIXTURE_FILE = ROOT / "tests/fixtures/qa_intake_routing_cases.v1.json"
 PILOT_CASES = ("explicit-calculator", "conflicting-rounding", "planned-vs-implemented")
 EXPANSION_CASES = ("ambiguous-calculator", "pagination-boundary")
@@ -356,7 +357,7 @@ class ExecutionScope:
         if self.complete:
             raise CampaignBudgetExceeded("execution scope is already complete")
         if run_key not in self.allowed_run_keys or identity not in self.allowed_provider_attempts:
-            raise CampaignBudgetExceeded("provider attempt is outside the current command execution scope")
+            raise CampaignScopeRefusal("provider attempt is outside the current command execution scope")
         if identity in self.dispatched_attempts:
             raise CampaignBudgetExceeded("provider attempt identity has already been dispatched in this command")
         if attempt == 2 and self.mode == "recovery_only" and self.repair_authorized_from is None:
@@ -700,6 +701,23 @@ def campaign_preflight(
 
 class CampaignBudgetExceeded(RuntimeError):
     pass
+
+
+class CampaignScopeRefusal(CampaignBudgetExceeded):
+    """A provider attempt outside the fixed attempt plan (not a flag, spend or authorization failure)."""
+
+
+class RepairOutOfScope(CampaignScopeRefusal):
+    """A runtime-issued repair attempt that the campaign plan does not allow.
+
+    Raised before any reservation or dispatch, so no call is made and no quota is used.
+    """
+
+    def __init__(self, message: str, *, role_id: str, tier: str, attempt: int):
+        super().__init__(message)
+        self.role_id = role_id
+        self.tier = tier
+        self.attempt = attempt
 
 
 RECOVERY_SCHEMA_SQL = """
@@ -1732,10 +1750,18 @@ class CampaignBudgetedDispatchExecutor:
             return self.delegate.prepare_request(**kwargs)
         if self.execution_authorization is not None and kwargs["attempt"] == 1:
             self.coordinator.require_active_execution_authorization(self.execution_authorization, now=self.now_provider())
-        self.execution_scope.assert_allows(
-            run_key=self.run_key, role_id=kwargs["role_id"], task_id=kwargs["task_id"], tier=kwargs["tier"],
-            model=descriptor["model"], attempt=kwargs["attempt"],
-        )
+        try:
+            self.execution_scope.assert_allows(
+                run_key=self.run_key, role_id=kwargs["role_id"], task_id=kwargs["task_id"], tier=kwargs["tier"],
+                model=descriptor["model"], attempt=kwargs["attempt"],
+            )
+        except CampaignScopeRefusal as exc:
+            if self.execution_scope.mode == "campaign" and kwargs["attempt"] > 1 and (kwargs.get("task_context") or {}).get("repair_context"):
+                raise RepairOutOfScope(
+                    "runtime-issued repair attempt is outside the campaign attempt plan",
+                    role_id=kwargs["role_id"], tier=kwargs["tier"], attempt=kwargs["attempt"],
+                ) from exc
+            raise
         if kwargs["role_id"] == "adversarial_verifier":
             blinded = blinded_verifier_context(
                 inputs=kwargs.get("inputs", {}),
@@ -2066,11 +2092,12 @@ def run_authorized_campaign(
         current = campaign_preflight(env, campaign_db_path=campaign_db_path, run_requested=True, preflight_only=False)
         require_campaign_execution(current)
 
-    def execute_run(*, run_key: str, case: Mapping[str, Any], arm: str, run_kind: str, provider_roles: set[str], fallback: Any) -> None:
+    def execute_run(*, run_key: str, case: Mapping[str, Any], arm: str, run_kind: str, provider_roles: set[str], fallback: Any) -> bool:
+        """Run one campaign run; return True when the campaign must stop cleanly after it."""
         resume_state, stored_report = coordinator.resume_or_register(run_key=run_key, case_id=case["case_id"], arm=arm, run_kind=run_kind)
         if resume_state == "COMPLETED":
             reports.append(stored_report)
-            return
+            return (stored_report or {}).get("run_status") == FAILED_RUN_STATUS
         provider_executor = ProviderRoleExecutor(ContextCompiler(ROOT, compiled), provider)
         dispatch = RoleDispatchExecutor(provider_executor, fallback, provider_roles)
         guarded = CampaignBudgetedDispatchExecutor(dispatch, coordinator, run_key=run_key, execution_scope=campaign_execution_scope(run_key, provider_roles), execution_guard=guard)
@@ -2078,22 +2105,42 @@ def run_authorized_campaign(
             store = SQLiteEventStore(Path(directory) / "three-tier-runtime.db")
             try:
                 engine = OrchestrationEngine(compiled, store, guarded, workflow_id=WORKFLOW_ID)
-                run_id = engine.start(dict(case["work_item"]))
+                try:
+                    run_id = engine.start(dict(case["work_item"]))
+                except RepairOutOfScope as exc:
+                    # The refusal happened before any reservation or dispatch; paid attempts stay accounted.
+                    report = {
+                        "scenario": case["case_id"], "unblinded_arm": arm, "run_status": FAILED_RUN_STATUS,
+                        "failure": {
+                            "classification": "OUT_OF_SCOPE_REPAIR_REFUSED", "role": exc.role_id, "tier": exc.tier, "attempt": exc.attempt,
+                            "detail": "runtime-issued repair attempt is outside the campaign attempt plan; not dispatched",
+                        },
+                        "campaign_reservation_state": {**coordinator.counts(), **coordinator.cost_summary(authorized_spend)},
+                    }
+                    coordinator.complete_run(run_key, report)
+                    reports.append(report)
+                    return True
                 report = _post_scoring_report(engine=engine, run_id=run_id, case=case, arm=arm, coordinator=coordinator, authorized_spend=authorized_spend)
                 coordinator.complete_run(run_key, report)
                 reports.append(report)
+                return False
             finally:
                 store.close()
+
+    def campaign_result(completion_reason: str) -> dict[str, Any]:
+        return {"preflight": check, "runs": reports, "completion_reason": completion_reason, "campaign": {**coordinator.counts(), **coordinator.cost_summary(authorized_spend), **coordinator.recovery_summary()}}
 
     try:
         for planned in paired_plan(SEED)["cases"]:
             case = cases[planned["case_id"]]
             for arm in planned["arm_order"]:
                 roles = {"adversarial_verifier"} if arm == "A" else {"intake_analyst", "adversarial_verifier"}
-                execute_run(run_key=f'{case["case_id"]}:{arm}', case=case, arm=arm, run_kind="paired", provider_roles=roles, fallback=FixedCaseExecutor(case))
+                if execute_run(run_key=f'{case["case_id"]}:{arm}', case=case, arm=arm, run_kind="paired", provider_roles=roles, fallback=FixedCaseExecutor(case)):
+                    return campaign_result("CAMPAIGN_STOPPED_OUT_OF_SCOPE_REPAIR")
         natural = cases[PILOT_CASES[0]]
-        execute_run(run_key="natural", case=natural, arm="NATURAL", run_kind="natural", provider_roles={"requirements_analyst", "intake_analyst", "adversarial_verifier"}, fallback=FixedCaseExecutor(natural))
-        return {"preflight": check, "runs": reports, "campaign": {**coordinator.counts(), **coordinator.cost_summary(authorized_spend), **coordinator.recovery_summary()}}
+        if execute_run(run_key="natural", case=natural, arm="NATURAL", run_kind="natural", provider_roles={"requirements_analyst", "intake_analyst", "adversarial_verifier"}, fallback=FixedCaseExecutor(natural)):
+            return campaign_result("CAMPAIGN_STOPPED_OUT_OF_SCOPE_REPAIR")
+        return campaign_result("CAMPAIGN_COMPLETE")
     finally:
         coordinator.close()
 
@@ -2210,7 +2257,7 @@ def public_preflight(check: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def public_campaign_result(result: Mapping[str, Any]) -> dict[str, Any]:
-    return {"preflight": public_preflight(result["preflight"]), "runs": result["runs"], "campaign": result["campaign"]}
+    return {"preflight": public_preflight(result["preflight"]), "runs": result["runs"], "completion_reason": result.get("completion_reason"), "campaign": result["campaign"]}
 
 
 def main() -> int:

@@ -108,6 +108,8 @@ runtime constant. Sanitized completed-run summaries and reservation costs may
 be retained in the explicit campaign database, while raw provider output stays
 in temporary per-run storage and is not copied into campaign accounting.
 
+If the runtime issues a repair attempt that the fixed campaign attempt plan does not allow (for example an economy-tier Intake repair), the attempt is refused before any reservation or dispatch, the run is persisted as a sanitized `FAILED_INCOMPLETE` report with its paid attempts still accounted, and the campaign stops cleanly with `CAMPAIGN_STOPPED_OUT_OF_SCOPE_REPAIR`. A restart recognises that report and dispatches nothing. Flag, spend, ceiling and authorization refusals still abort.
+
 The first authorized campaign dispatch ended with a connection error after its
 Sol reservation was durably marked `DISPATCHED`. Provider receipt and cost are
 unknown, so automatic retry remains forbidden and observed cost remains null.

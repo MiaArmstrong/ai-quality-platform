@@ -1688,5 +1688,84 @@ class PrintedOutputSecrecyTests(unittest.TestCase):
         self.assertEqual(7, len(json.loads(printed)["runs"]))
 
 
+class OutOfScopeRepairCleanStopTests(unittest.TestCase):
+    """A runtime-issued repair outside the attempt plan stops the campaign cleanly, without dispatch."""
+
+    class InvalidEconomyIntake(CampaignOfflineProvider):
+        def execute(self, request):
+            if request.role_id == "intake_analyst" and request.attempt == 1:
+                self.requests.append(request)
+                telemetry = ExecutionTelemetry(self.provider_id, self.config.resolve_model(request.model_tier), 1, request.attempt, 10, 5, 0, .002, 0, 4096, 32000, 100)
+                return ExecutionResult("success", "offline_invalid_fixture", {"qa_intake": {}}, telemetry)
+            return super().execute(request)
+
+    def read(self, db):
+        connection = sqlite3.connect(db)
+        try:
+            return {
+                "reservations": connection.execute("SELECT reservation_key,status,estimated_cost FROM call_reservations ORDER BY rowid").fetchall(),
+                "runs": connection.execute("SELECT run_key,status,report_json FROM campaign_runs ORDER BY rowid").fetchall(),
+            }
+        finally:
+            connection.close()
+
+    def test_economy_repair_is_refused_before_dispatch_and_the_campaign_stops_cleanly(self):
+        providers = []
+
+        def factory(config):
+            providers.append(self.InvalidEconomyIntake(config))
+            return providers[-1]
+
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "campaign.db"
+            result = run_authorized_campaign(campaign_db_path=db, environ=flagged_env(), provider_factory=factory)
+            self.assertEqual("CAMPAIGN_STOPPED_OUT_OF_SCOPE_REPAIR", result["completion_reason"])
+            intake_requests = [request for request in providers[0].requests if request.role_id == "intake_analyst"]
+            self.assertEqual([1], [request.attempt for request in intake_requests], "exactly one intake request, no repair dispatch")
+            state = self.read(db)
+            failed = [(key, status, json.loads(report)) for key, status, report in state["runs"] if report and json.loads(report).get("run_status") == "FAILED_INCOMPLETE"]
+            self.assertEqual(1, len(failed))
+            run_key, status, report = failed[0]
+            self.assertEqual("COMPLETED", status)
+            self.assertEqual("OUT_OF_SCOPE_REPAIR_REFUSED", report["failure"]["classification"])
+            self.assertEqual(2, report["failure"]["attempt"])
+            reservations = {key: (status, cost) for key, status, cost in state["reservations"]}
+            self.assertEqual("FINALIZED", reservations[f"{run_key}:intake_analyst:1"][0])
+            self.assertIsNotNone(reservations[f"{run_key}:intake_analyst:1"][1], "paid attempt cost stays accounted")
+            self.assertNotIn(f"{run_key}:intake_analyst:2", reservations)
+            self.assertNotIn("RESERVED", [status for status, _ in reservations.values()])
+            self.assertLessEqual(len(reservations), tool.CAMPAIGN_MAX_CALLS)
+            # No later run was started after the stop.
+            self.assertEqual(run_key, state["runs"][-1][0])
+            # Restart: recognised as a completed failed run; nothing is dispatched and nothing raises.
+            restarted = []
+            again = run_authorized_campaign(campaign_db_path=db, environ=flagged_env(), provider_factory=lambda config: restarted.append(CampaignOfflineProvider(config)) or restarted[-1])
+            self.assertEqual("CAMPAIGN_STOPPED_OUT_OF_SCOPE_REPAIR", again["completion_reason"])
+            self.assertEqual([], restarted[0].requests)
+            self.assertEqual(state, self.read(db))
+
+    def test_safety_refusals_still_abort_rather_than_stop_cleanly(self):
+        # A scope refusal that is not a runtime-issued repair keeps raising.
+        scope = campaign_execution_scope("k", {"intake_analyst"})
+        with self.assertRaises(tool.CampaignScopeRefusal) as caught:
+            scope.assert_allows(run_key="k", role_id="intake_analyst", task_id="qa_intake", tier="economy", model="gpt-5.6-luna", attempt=2)
+        self.assertNotIsInstance(caught.exception, tool.RepairOutOfScope)
+        with tempfile.TemporaryDirectory() as directory:
+            coordinator = CampaignCoordinator(Path(directory) / "c.db")
+            try:
+                coordinator.register_run(run_key="k", case_id="explicit-calculator", arm="B", run_kind="paired")
+                delegate = _Delegate()
+                wrapper = CampaignBudgetedDispatchExecutor(delegate, coordinator, run_key="k", execution_scope=campaign_execution_scope("k", {"intake_analyst"}))
+                base = {"role_id": "intake_analyst", "task_id": "qa_intake", "tier": "economy", "attempt": 2}
+                with self.assertRaises(CampaignBudgetExceeded) as without_repair:
+                    wrapper.prepare_request(**base, task_context={})
+                self.assertNotIsInstance(without_repair.exception, tool.RepairOutOfScope)
+                with self.assertRaises(tool.RepairOutOfScope):
+                    wrapper.prepare_request(**base, task_context={"repair_context": {"x": 1}})
+                self.assertEqual((0, 0), (coordinator.counts()["total"], delegate.executed))
+            finally:
+                coordinator.close()
+
+
 if __name__ == "__main__":
     unittest.main()
