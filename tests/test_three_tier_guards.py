@@ -1742,6 +1742,20 @@ class OutOfScopeRepairCleanStopTests(unittest.TestCase):
             self.assertEqual("COMPLETED", status)
             self.assertEqual("OUT_OF_SCOPE_REPAIR_REFUSED", report["failure"]["classification"])
             self.assertEqual(2, report["failure"]["attempt"])
+            # The paid attempt's evidence is snapshotted before the temporary runtime store is deleted.
+            snapshot = report["result"]
+            self.assertEqual(("RUNNING", "qa_intake"), (snapshot["workflow"]["state"], snapshot["workflow"]["current_node"]), "interrupted mid-run, not a finished one")
+            attempts = snapshot["telemetry"]["attempts"]
+            self.assertEqual(1, len(attempts))
+            first = attempts[0]
+            self.assertEqual(("intake_analyst", 1, "economy"), (first["role_id"], first["attempt"], first["tier"]))
+            self.assertEqual((10, 5), (first["input_tokens"], first["output_tokens"]))
+            self.assertIsNotNone(first["latency_ms"])
+            self.assertEqual("schema_validation_failed", first["final_task_outcome"])
+            self.assertEqual((1, 0), (first["repair_attempted"], first["repair_succeeded"]))
+            self.assertEqual(1, snapshot["telemetry"]["provider_calls"])
+            self.assertIn("detail_truncated", snapshot)
+            self.assertLess(len(json.dumps(report).encode("utf-8")), tool.PERSISTED_REPORT_LIMIT_BYTES - 8_000)
             reservations = {key: (status, cost) for key, status, cost in state["reservations"]}
             self.assertEqual("FINALIZED", reservations[f"{run_key}:intake_analyst:1"][0])
             self.assertIsNotNone(reservations[f"{run_key}:intake_analyst:1"][1], "paid attempt cost stays accounted")

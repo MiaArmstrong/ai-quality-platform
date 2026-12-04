@@ -2232,12 +2232,17 @@ def run_authorized_campaign(
                     # the scope refusal pre-empts the dispatch guard, so run the same re-check here.
                     guard()
                     # The refusal happened before any reservation or dispatch; paid attempts stay accounted.
+                    # The temporary runtime store is deleted next, so snapshot every completed attempt now,
+                    # through the same bounded projection as a finished run's report.
+                    run_row = store.connection.execute("SELECT run_id FROM runs LIMIT 1").fetchone()
+                    snapshot = campaign_sanitized_report(engine, run_row["run_id"]) if run_row is not None else None
                     report = {
                         "scenario": case["case_id"], "unblinded_arm": arm, "run_status": FAILED_RUN_STATUS,
                         "failure": {
                             "classification": "OUT_OF_SCOPE_REPAIR_REFUSED", "role": exc.role_id, "tier": exc.tier, "attempt": exc.attempt,
                             "detail": "runtime-issued repair attempt is outside the campaign attempt plan; not dispatched",
                         },
+                        "result": snapshot,
                         "campaign_reservation_state": {**coordinator.counts(), **coordinator.cost_summary(authorized_spend)},
                     }
                     coordinator.complete_run(run_key, report)
