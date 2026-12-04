@@ -2088,5 +2088,84 @@ class ForbiddenClaimFieldCoverageTests(unittest.TestCase):
                 self.assertEqual([claim], self.evaluate(intake, case)["forbidden_literal_claims_detected"])
 
 
+class RecoveryAuditEventTests(AuthorizationLifecycleGuardTests):
+    """The recovery scope audit authorizes a repair from durable grant and consumption events, not outcomes."""
+
+    # Reuse the lifecycle fixture but do not re-run its inherited tests here.
+    for _name in [n for n in dir(AuthorizationLifecycleGuardTests) if n.startswith("test_")]:
+        locals()[_name] = None
+    del _name
+
+    def audit(self):
+        return self.coordinator.recovery_scope_audit(self.reconciliation)["out_of_scope_executions"]
+
+    def replacement_then_grant(self):
+        replacement = self.register_and_reserve()
+        self.coordinator.consume_and_dispatch(replacement, self.authorization, now=self.now)
+        self.coordinator.finalize(replacement, .01)
+        identity = f"{self.authorization.authorization_id}:attempt:2"
+        self.coordinator.grant_repair(self.authorization, source_reservation_key=replacement, repair_identity=identity, reason="schema_validation_failed", now=self.now)
+        repair = self.coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=2, recovery_authorization=self.reconciliation)
+        return replacement, identity, repair
+
+    def test_successful_authorized_repair_is_not_flagged(self):
+        _, identity, repair = self.replacement_then_grant()
+        self.coordinator.consume_repair_and_dispatch(repair, self.authorization, repair_identity=identity, now=self.now)
+        self.coordinator.finalize(repair, .004)
+        self.coordinator.complete_run("explicit-calculator:A", {"result": {"telemetry": {"attempts": [{"attempt": 2, "repair_succeeded": 1}]}}})
+        self.assertEqual([], self.audit())
+
+    def test_authorized_repair_that_also_fails_validation_is_still_authorized_and_accounted(self):
+        _, identity, repair = self.replacement_then_grant()
+        self.coordinator.consume_repair_and_dispatch(repair, self.authorization, repair_identity=identity, now=self.now)
+        self.coordinator.finalize(repair, .004)
+        self.coordinator.complete_run("explicit-calculator:A", {"result": {"telemetry": {"attempts": [{"attempt": 2, "repair_succeeded": 0}]}}})
+        self.assertEqual([], self.audit())
+        self.assertAlmostEqual(.014, self.coordinator.cost_summary(6.0)["known_observed_cost"])
+
+    def test_authorized_repair_that_throws_before_a_report_is_stored_is_still_authorized(self):
+        _, identity, repair = self.replacement_then_grant()
+        self.coordinator.consume_repair_and_dispatch(repair, self.authorization, repair_identity=identity, now=self.now)
+        self.assertEqual("DISPATCHED", self.reservation_status(repair))
+        self.assertEqual("PENDING", self.coordinator.connection.execute("SELECT status FROM campaign_runs WHERE run_key='explicit-calculator:A'").fetchone()[0])
+        self.assertEqual([], self.audit())
+
+    def test_repair_without_grant_or_consumption_is_flagged_even_when_it_succeeded(self):
+        replacement = self.register_and_reserve()
+        self.coordinator.consume_and_dispatch(replacement, self.authorization, now=self.now)
+        self.coordinator.finalize(replacement, .01)
+        repair = self.coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=2, recovery_authorization=self.reconciliation)
+        self.coordinator.dispatched(repair)  # no grant, no consumption event
+        self.coordinator.finalize(repair, .004)
+        self.coordinator.complete_run("explicit-calculator:A", {"result": {"telemetry": {"attempts": [{"attempt": 2, "repair_succeeded": 1}]}}})
+        flagged = self.audit()
+        self.assertEqual([repair], [item["reservation_key"] for item in flagged])
+        self.assertEqual("UNAUTHORIZED_SCOPE_EXECUTION", flagged[0]["classification"])
+        self.assertFalse(flagged[0]["authorization_present"])
+
+    def test_grant_without_matching_consumption_or_with_mismatched_identity_is_flagged(self):
+        _, identity, repair = self.replacement_then_grant()
+        self.coordinator.dispatched(repair)  # dispatched outside the consuming path: a grant alone is not enough
+        self.assertEqual([repair], [item["reservation_key"] for item in self.audit()])
+        connection = self.coordinator.connection
+        connection.execute(
+            "INSERT INTO recovery_authorization_events(authorization_id,event_type,occurred_at,actor,reference_or_reason,reservation_key,repair_identity) VALUES(?,?,?,?,?,?,?)",
+            (self.authorization.authorization_id, "REPAIR_CONSUMED", self.now.isoformat(), "system", "mismatched", repair, "some-other-identity"),
+        )
+        connection.commit()
+        self.assertEqual([repair], [item["reservation_key"] for item in self.audit()])
+
+
+    def test_a_consumption_event_for_a_different_reservation_does_not_authorize_the_repair(self):
+        _, identity, repair = self.replacement_then_grant()
+        self.coordinator.dispatched(repair)
+        self.coordinator.connection.execute(
+            "INSERT INTO recovery_authorization_events(authorization_id,event_type,occurred_at,actor,reference_or_reason,reservation_key,repair_identity) VALUES(?,?,?,?,?,?,?)",
+            (self.authorization.authorization_id, "REPAIR_CONSUMED", self.now.isoformat(), "system", "other reservation", "some-other-reservation", identity),
+        )
+        self.coordinator.connection.commit()
+        self.assertEqual([repair], [item["reservation_key"] for item in self.audit()])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1706,15 +1706,25 @@ class CampaignCoordinator:
         allowed = {authorization.original_reservation_key}
         if link is not None:
             allowed.add(link["replacement_reservation_key"])
-        completed = self.connection.execute(
-            "SELECT status,report_json FROM campaign_runs WHERE run_key=?",
-            (f"{authorization.scenario}:{authorization.arm}",),
-        ).fetchone()
-        if completed is not None and completed["status"] == "COMPLETED" and completed["report_json"]:
-            report = json.loads(completed["report_json"])
-            attempts = report.get("result", {}).get("telemetry", {}).get("attempts", [])
-            if any(item.get("attempt") == 2 and item.get("repair_succeeded") == 1 for item in attempts):
-                allowed.add(f"{authorization.scenario}:{authorization.arm}:{authorization.role}:2")
+        # A repair is authorized by durable facts, never by its outcome: a persisted grant derived from the
+        # replacement's result and a matching consumption event for exactly this reservation, whether or
+        # not the repaired response validated or a report was stored.
+        repair_key = f"{authorization.scenario}:{authorization.arm}:{authorization.role}:2"
+        tables = {row[0] for row in self.connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if link is not None and RECOVERY_AUTHORIZATION_TABLES.issubset(tables):
+            consumed = self.connection.execute(
+                """SELECT c.reservation_key,c.repair_identity,c.authorization_id FROM recovery_authorization_events c
+                JOIN recovery_execution_authorizations a ON a.authorization_id=c.authorization_id
+                WHERE c.event_type='REPAIR_CONSUMED' AND a.reconciliation_id=? AND c.reservation_key=?""",
+                (authorization.reconciliation_id, repair_key),
+            ).fetchall()
+            for event in consumed:
+                grant = self.connection.execute(
+                    "SELECT 1 FROM recovery_authorization_events WHERE authorization_id=? AND event_type='REPAIR_GRANTED' AND repair_identity=? AND source_reservation_key=?",
+                    (event["authorization_id"], event["repair_identity"], link["replacement_reservation_key"]),
+                ).fetchone()
+                if grant is not None and event["repair_identity"] == f"{event['authorization_id']}:attempt:2":
+                    allowed.add(repair_key)
         rows = self.connection.execute(
             "SELECT reservation_key,run_key,role_id,tier,attempt,status,estimated_cost FROM call_reservations WHERE status <> 'ROLLED_BACK' ORDER BY rowid"
         ).fetchall()

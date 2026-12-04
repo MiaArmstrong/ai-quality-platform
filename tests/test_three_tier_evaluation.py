@@ -636,19 +636,6 @@ class CampaignRecoveryTests(unittest.TestCase):
         self.assertTrue(all(not item["eligible_for_model_quality"] for item in audit["out_of_scope_executions"]))
         self.assertEqual(.027, self.coordinator.cost_summary(6.0)["known_observed_cost"])
 
-    def test_legitimate_successful_repair_is_allowlisted_by_audit(self):
-        self.authorization = recovery_authorization(**recovery_binding_preview())
-        self.reconcile()
-        replacement = self.coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=1, recovery_authorization=self.authorization)
-        self.coordinator.link_replacement(self.authorization, replacement)
-        self.coordinator.dispatched(replacement)
-        self.coordinator.finalize(replacement, .02)
-        repair = self.coordinator.reserve(run_key="explicit-calculator:A", role_id="adversarial_verifier", tier="high_reasoning", attempt=2, recovery_authorization=self.authorization)
-        self.coordinator.dispatched(repair)
-        self.coordinator.finalize(repair, .004)
-        self.coordinator.complete_run("explicit-calculator:A", {"result": {"telemetry": {"attempts": [{"attempt": 2, "repair_succeeded": 1}]}}})
-        self.assertEqual([], self.coordinator.recovery_scope_audit(self.authorization)["out_of_scope_executions"])
-
 
 class CampaignExecutionBoundaryTests(unittest.TestCase):
     def test_recovery_refuses_simultaneous_campaign_flag(self):
