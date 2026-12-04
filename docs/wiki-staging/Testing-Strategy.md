@@ -13,6 +13,13 @@ Deterministic mocks test workflow transitions, authorization, gates, persistence
 routing, provider adaptation, canonical and semantic validation, repair,
 redaction, and crash recovery without provider network calls.
 
+The offline `qa-three-tier-demo` infrastructure adds a controlled three-case
+pilot dataset with independent gold rubrics, seeded arm ordering, blinded
+verifier context, versioned `qa_intake/v2` evidence references, and persistent
+campaign call reservations. It is a demonstration dataset, not a statistically
+meaningful benchmark. Real provider evaluation remains disabled pending a
+separate human approval and complete Luna pricing.
+
 ## Continuous integration
 
 The `offline-validation` job (`.github/workflows/ci.yml`) runs on pull requests

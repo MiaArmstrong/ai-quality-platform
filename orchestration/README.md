@@ -170,3 +170,57 @@ decisions immediately before acting.
 ```text
 python tools/demo_authorization.py
 ```
+
+## Guarded three-tier evaluation preparation
+
+`python tools/three_tier_evaluation.py --preflight-only` reports the separately
+gated three-case pilot plan, authoritative `economy -> standard` Intake routing,
+legal 29-call campaign mix, and pricing-derived conservative ceiling. It cannot
+start provider execution. The separate `--run --campaign-db <explicit-path>`
+mode additionally requires `AQP_RUN_OPENAI_THREE_TIER_EVAL=1`, an authorized
+spend ceiling, complete pricing and token configuration, and explicit
+`service_tier=default`. Campaign reservations are persisted outside temporary
+per-run databases, and expansion cases remain unauthorized.
+
+Recovery is intentionally a separate command boundary:
+
+```text
+python tools/three_tier_evaluation.py --run-recovery --campaign-db <explicit-path>
+```
+
+It requires the durable `AQP_OPENAI_THREE_TIER_RECOVERY_JSON` reconciliation
+and a separately issued exact-schema
+`AQP_OPENAI_THREE_TIER_RECOVERY_EXECUTION_JSON`. The latter has a unique ID,
+UTC issuance/expiry, a maximum 60-minute lifetime, and all approved scope and
+budget fields. Normal `--run` refuses recovery inputs, and the legacy boolean
+recovery flag is not authority. Recovery-only execution checks the exact run,
+role, task, tier, model, and attempt scope before preparation and immediately
+before dispatch, allows only a result-bound persisted attempt-2 repair, and stops with
+`RECOVERY_SCOPE_COMPLETE` at the accepted result or human gate. Aggregate
+campaign headroom is never treated as execution authority.
+
+Authorization lifecycle state requires the explicit additive v3 migration:
+
+```text
+python tools/three_tier_evaluation.py --recovery-authorization-migration-dry-run --campaign-db <explicit-path>
+python tools/three_tier_evaluation.py --apply-recovery-authorization-migration --campaign-db <explicit-path> --migration-approval-reference <approval> --human-actor <actor>
+```
+
+The apply command is a separately gated action; normal startup never applies
+the migration. Revocation uses `--revoke-recovery-authorization` with the exact
+authorization ID, actor, UTC timestamp, and a reference or reason.
+
+Campaign gate decisions that outlive temporary runtime cleanup use a separate
+explicit additive migration and never rewrite `campaign_runs.report_json`:
+
+```text
+python tools/three_tier_evaluation.py --gate-disposition-migration-dry-run --campaign-db <explicit-path>
+python tools/three_tier_evaluation.py --apply-gate-disposition-migration --campaign-db <explicit-path> --migration-approval-reference <approval> --human-actor <actor>
+python tools/three_tier_evaluation.py --gate-disposition-binding --campaign-db <explicit-path> --campaign-run-key <run-key>
+```
+
+After separate human approval, `--record-gate-disposition` consumes an exact
+`AQP_CAMPAIGN_GATE_DISPOSITION_JSON` document. It appends one immutable decision
+bound to the historical gate/evidence/verifier/report hashes. It cannot call a
+provider, resume a campaign, or execute rework. Effective state is always the
+immutable runtime snapshot plus the append-only human disposition.

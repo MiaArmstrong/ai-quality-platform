@@ -189,9 +189,13 @@ def divide_by_zero_behavior_is_explicit(work_item: dict[str, Any]) -> bool:
     return all(marker in text for marker in ("divisor is zero", "divide_by_zero", "must reject"))
 
 
-def _bounded_text(value: Any) -> str:
+def _redacted_text(value: Any) -> str:
     text = re.sub(r"(?i)bearer\s+\S+", "Bearer [REDACTED]", str(value))
-    text = re.sub(r"sk-[A-Za-z0-9_-]{8,}", "[REDACTED]", text)
+    return re.sub(r"sk-[A-Za-z0-9_-]{8,}", "[REDACTED]", text)
+
+
+def _bounded_text(value: Any) -> str:
+    text = _redacted_text(value)
     return text if len(text) <= MAX_SANITIZED_TEXT_CHARS else text[: MAX_SANITIZED_TEXT_CHARS - 3] + "..."
 
 
@@ -213,8 +217,12 @@ def _bounded_items(values: Any, fields: tuple[str, ...] | None = None) -> list[A
     return result
 
 
-def sanitized_demo_report(engine: OrchestrationEngine, run_id: str) -> dict[str, Any]:
-    """Return bounded accepted artifacts and gate evidence without raw output."""
+def sanitized_demo_report(engine: OrchestrationEngine, run_id: str, *, max_attempts: int = MAX_PROVIDER_CALLS, report_limit_bytes: int = MAX_SANITIZED_REPORT_BYTES) -> dict[str, Any]:
+    """Return bounded accepted artifacts and gate evidence without raw output.
+
+    The keyword limits default to the demo's own; a caller with a larger authorized
+    call budget passes its own so that no authorized attempt is dropped.
+    """
     store = engine.store
     artifacts = {
         row["artifact_type"]: json.loads(row["content_json"])
@@ -238,7 +246,7 @@ def sanitized_demo_report(engine: OrchestrationEngine, run_id: str) -> dict[str,
             key: (_bounded_text(value) if isinstance(value, str) else _bounded_items(value) if isinstance(value, (list, tuple)) else value)
             for key, value in attempt.items()
         }
-        for attempt in telemetry["attempts"][:MAX_PROVIDER_CALLS]
+        for attempt in telemetry["attempts"][:max_attempts]
     ]
     report = {
         "workflow": {"run_id": run["run_id"], "state": run["state"], "current_node": run["current_node"]},
@@ -278,20 +286,20 @@ def sanitized_demo_report(engine: OrchestrationEngine, run_id: str) -> dict[str,
     }
     report["detail_truncated"] = False
     report["report_bytes"] = 0
-    report["report_limit_bytes"] = MAX_SANITIZED_REPORT_BYTES
+    report["report_limit_bytes"] = report_limit_bytes
     size = len(json.dumps(report, separators=(",", ":")).encode("utf-8"))
     report["report_bytes"] = size
     size = len(json.dumps(report, separators=(",", ":")).encode("utf-8"))
     report["report_bytes"] = size
-    if size > MAX_SANITIZED_REPORT_BYTES:
+    if size > report_limit_bytes:
         report["detail_truncated"] = True
         for section in ("requirements_analyst", "qa_intake", "adversarial_verifier"):
             if report[section] is not None:
                 report[section] = {key: value for key, value in report[section].items() if key in {"verdict", "classification", "recommended_next_action"}}
         report["telemetry"]["attempts"] = []
         report["report_bytes"] = len(json.dumps(report, separators=(",", ":")).encode("utf-8"))
-        if report["report_bytes"] > MAX_SANITIZED_REPORT_BYTES:
-            raise ValueError(f"minimal sanitized demo report exceeds {MAX_SANITIZED_REPORT_BYTES} bytes")
+        if report["report_bytes"] > report_limit_bytes:
+            raise ValueError(f"minimal sanitized demo report exceeds {report_limit_bytes} bytes")
     return report
 
 

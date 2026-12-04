@@ -31,3 +31,8 @@ boundaries. Architect, Requirements Analyst, and Adversarial Verifier have now
 completed bounded real-provider demonstrations, including a multi-role path to
 the pending human `qa_signoff` gate. Issue #8 remains open because its
 economy-tier real-provider role criterion is still outstanding.
+
+Offline infrastructure for a bounded Intake Analyst `economy -> standard`
+evaluation does not satisfy that criterion. Issue #8 remains open until a real
+economy-tier result, telemetry, independent evaluation evidence, and human
+review are complete.
