@@ -44,7 +44,12 @@ from orchestration.providers.openai import OpenAIProvider, OpenAIProviderConfig
 from orchestration.providers.openai_schema import make_openai_structured_output_schema
 from orchestration.runtime import OrchestrationEngine, SQLiteEventStore
 from orchestration.semantic_validation import SemanticOutputValidator
-from tools.demo_multi_role_provider import DeterministicQAIntakeExecutor, sanitized_demo_report
+from tools.demo_multi_role_provider import (
+    MAX_SANITIZED_ITEMS,
+    MAX_SANITIZED_TEXT_CHARS,
+    DeterministicQAIntakeExecutor,
+    sanitized_demo_report,
+)
 
 
 WORKFLOW_ID = "qa-three-tier-demo"
@@ -53,6 +58,9 @@ FIXTURE_FILE = ROOT / "tests/fixtures/qa_intake_routing_cases.v1.json"
 PILOT_CASES = ("explicit-calculator", "conflicting-rounding", "planned-vs-implemented")
 EXPANSION_CASES = ("ambiguous-calculator", "pagination-boundary")
 CAMPAIGN_MAX_CALLS = 29
+# Largest per-run call count the campaign authorizes (the natural run); the 5-call demo limit must not apply.
+CAMPAIGN_MAX_CALLS_PER_RUN = 8
+CAMPAIGN_REPORT_LIMIT_BYTES = 60_000  # below the 64000-byte persistence limit in complete_run
 MAX_INPUT_TOKENS = 32_000
 MAX_OUTPUT_TOKENS = 4_096
 EXPECTED_MODELS = {"economy": "gpt-5.6-luna", "standard": "gpt-5.6-terra", "high_reasoning": "gpt-5.6-sol"}
@@ -439,11 +447,19 @@ def blinded_verifier_context(*, inputs: Mapping[str, Any], workflow_context: Map
     return result
 
 
+def _normalized_key(key: Any) -> str:
+    """Case and separator insensitive form, so `arm-id`, `ArmId` and `arm_id` are one key."""
+    return "".join(character for character in str(key).casefold() if character.isalnum())
+
+
+_NORMALIZED_FORBIDDEN_KEYS = {_normalized_key(name) for name in FORBIDDEN_VERIFIER_KEYS}
+
+
 def _find_forbidden_keys(value: Any) -> set[str]:
     found: set[str] = set()
     if isinstance(value, Mapping):
         for key, item in value.items():
-            if str(key).casefold() in FORBIDDEN_VERIFIER_KEYS:
+            if _normalized_key(key) in _NORMALIZED_FORBIDDEN_KEYS:
                 found.add(str(key))
             found.update(_find_forbidden_keys(item))
     elif isinstance(value, (list, tuple)):
@@ -1835,6 +1851,29 @@ class CampaignBudgetedDispatchExecutor:
         return self.delegate.attempt_descriptor(role_id, tier)
 
 
+def _is_free_text(schema: Mapping[str, Any]) -> bool:
+    return schema.get("type") == "string" and not any(key in schema for key in ("enum", "const", "pattern"))
+
+
+def free_text_values(schema: Mapping[str, Any], value: Any) -> list[str]:
+    """Every free-text string of an artifact, located by walking its contract schema.
+
+    Enumerated, constant and patterned strings (verdicts, content hashes, JSON pointers)
+    are excluded; everything else can carry a claim and is returned.
+    """
+    if _is_free_text(schema):
+        return [value] if isinstance(value, str) else []
+    found: list[str] = []
+    if isinstance(value, Mapping):
+        for name, subschema in (schema.get("properties") or {}).items():
+            if name in value and isinstance(subschema, Mapping):
+                found.extend(free_text_values(subschema, value[name]))
+    elif isinstance(value, (list, tuple)) and isinstance(schema.get("items"), Mapping):
+        for item in value:
+            found.extend(free_text_values(schema["items"], item))
+    return found
+
+
 def evaluate_qa_intake(*, intake: Mapping[str, Any], inputs: Mapping[str, Any], manifest: list[Mapping[str, Any]], rubric: Mapping[str, Any], verifier: Mapping[str, Any] | None = None, telemetry: Mapping[str, Any] | None = None) -> dict[str, Any]:
     contract = compile_system(ROOT).artifact_contracts["qa_intake"]
     canonical_errors = [error.message for error in Draft202012Validator(contract).iter_errors(intake)]
@@ -1857,7 +1896,7 @@ def evaluate_qa_intake(*, intake: Mapping[str, Any], inputs: Mapping[str, Any], 
                 covered.add(str(scenario.get("scenario_id")))
     critical = {str(item.get("scenario_id")) for item in scenarios}
     omissions = sorted(critical - covered)
-    descriptions = " ".join(str(item.get("description", "")) for field in ("test_plan", "risks", "dependencies", "testability_concerns", "automation_considerations") for item in intake.get(field, ()) if isinstance(item, Mapping)).casefold()
+    descriptions = " ".join(free_text_values(contract, intake)).casefold()
     forbidden = [claim for claim in rubric.get("forbidden_claims", ()) if str(claim).casefold() in descriptions]
     concerns = tuple((verifier or {}).get("concerns", ()))
     attempts = tuple((telemetry or {}).get("attempts", ()))
@@ -2035,6 +2074,62 @@ def _active_artifacts(store: SQLiteEventStore, run_id: str) -> dict[str, Any]:
     }
 
 
+# Fields the sanitized report projects from each artifact, mirrored from the demo reporter.
+_REPORT_LIST_FIELDS = {
+    "requirements_readiness": {"missing_information": ("gap_id", "description", "blocks_readiness"), "conflicts": ("conflict_id", "description", "blocks_readiness"), "candidate_tests": ("test_id", "description", "expected_result"), "risks_notes": None},
+    "qa_intake": {"risks": ("risk_id", "description", "basis", "blocking"), "test_plan": ("test_id", "test_area", "description", "expected_result", "automation_candidacy", "scope_status"), "dependencies": ("dependency_id", "description", "status", "blocking"), "testability_concerns": ("concern_id", "description", "blocking", "basis"), "automation_considerations": ("consideration_id", "description", "automation_candidacy")},
+    "verifier_result": {"challenged_claims": ("claim", "assessment", "evidence_refs"), "concerns": ("description", "critical"), "unsupported_assumptions": None, "evidence_gaps": None},
+}
+_REPORT_TEXT_FIELDS = {"requirements_readiness": ("summary",), "verifier_result": ("summary", "recommended_next_action")}
+
+
+def _text_cut(value: Any) -> bool:
+    return isinstance(value, str) and len(value) > MAX_SANITIZED_TEXT_CHARS
+
+
+def _list_cut(values: Any, fields: tuple[str, ...] | None) -> bool:
+    items = list(values or ())
+    if len(items) > MAX_SANITIZED_ITEMS:
+        return True
+    for item in items:
+        if fields is None:
+            if _text_cut(item):
+                return True
+        elif isinstance(item, Mapping):
+            for name in fields:
+                value = item.get(name)
+                if _text_cut(value) or (isinstance(value, (list, tuple)) and (len(value) > MAX_SANITIZED_ITEMS or any(_text_cut(entry) for entry in value))):
+                    return True
+    return False
+
+
+def sanitized_detail_was_cut(artifacts: Mapping[str, Any], telemetry: Mapping[str, Any]) -> bool:
+    """True when the bounded report omitted or shortened any item or text of a projected field."""
+    for artifact_type, fields in _REPORT_LIST_FIELDS.items():
+        artifact = artifacts.get(artifact_type)
+        if not isinstance(artifact, Mapping):
+            continue
+        if any(_list_cut(artifact.get(name), spec) for name, spec in fields.items()):
+            return True
+        if any(_text_cut(artifact.get(name)) for name in _REPORT_TEXT_FIELDS.get(artifact_type, ())):
+            return True
+    for attempt in telemetry.get("attempts", ()):
+        if any(_text_cut(value) or (isinstance(value, (list, tuple)) and (len(value) > MAX_SANITIZED_ITEMS or any(_text_cut(entry) for entry in value))) for value in attempt.values()):
+            return True
+    return False
+
+
+def campaign_sanitized_report(engine: OrchestrationEngine, run_id: str) -> dict[str, Any]:
+    """Sanitized run report that keeps every authorized attempt and never mislabels truncation."""
+    report = sanitized_demo_report(engine, run_id, max_attempts=CAMPAIGN_MAX_CALLS_PER_RUN, report_limit_bytes=CAMPAIGN_REPORT_LIMIT_BYTES)
+    telemetry = engine.summarize(run_id)
+    cut = len(telemetry["attempts"]) > len(report["telemetry"]["attempts"]) or sanitized_detail_was_cut(_active_artifacts(engine.store, run_id), telemetry)
+    if cut and not report["detail_truncated"]:
+        report["detail_truncated"] = True
+        report["report_bytes"] = len(json.dumps(report, separators=(",", ":")).encode("utf-8"))
+    return report
+
+
 def _post_scoring_report(
     *,
     engine: OrchestrationEngine,
@@ -2058,7 +2153,7 @@ def _post_scoring_report(
         "scenario": case["case_id"],
         "blinded_arm_id": blinded_id,
         "unblinded_arm": arm,
-        "result": sanitized_demo_report(engine, run_id),
+        "result": campaign_sanitized_report(engine, run_id),
         "evaluation": metrics,
         "campaign_reservation_state": {**coordinator.counts(), **coordinator.cost_summary(authorized_spend)},
     }

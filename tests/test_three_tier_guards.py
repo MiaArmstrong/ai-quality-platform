@@ -22,6 +22,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from orchestration.providers.base import ExecutionResult, ExecutionTelemetry
+from tests.qa_intake_support import inputs_for, ref, valid_intake, verifier_result
 from tests.three_tier_support import estimator_patch
 from tests.test_three_tier_evaluation import (
     CampaignOfflineProvider,
@@ -51,6 +52,7 @@ from tools.three_tier_evaluation import (
     campaign_execution_scope,
     campaign_preflight,
     conservative_campaign_ceiling,
+    evaluate_qa_intake,
     load_cases,
     recovery_binding_preview,
     recovery_execution_preflight,
@@ -683,6 +685,14 @@ class VerifierBlindingTests(unittest.TestCase):
                 for shape, inputs in shapes.items():
                     with self.subTest(key=variant, shape=shape), self.assertRaisesRegex(ValueError, "forbidden evaluation metadata"):
                         blinded_verifier_context(inputs=inputs, workflow_context=workflow)
+
+    def test_separator_and_case_variants_of_forbidden_keys_are_refused(self):
+        workflow = {"workflow_id": "w", "node_id": "n", "input_evidence_manifest": []}
+        for variant in ("arm-id", "ArmId", "ARM_ID", "arm id", "latency-ms", "LatencyMs", "routing.events", "routingEvents"):
+            with self.subTest(variant), self.assertRaisesRegex(ValueError, "forbidden evaluation metadata"):
+                blinded_verifier_context(inputs={"qa_intake": {"nested": [{variant: 1}]}}, workflow_context=workflow)
+        # Unrelated keys that merely contain a forbidden word are not refused.
+        blinded_verifier_context(inputs={"qa_intake": {"model_notes": 1, "armor": 1, "tiers": 1}}, workflow_context=workflow)
 
     def test_blinding_is_applied_by_the_dispatch_executor_before_any_reservation(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1765,6 +1775,163 @@ class OutOfScopeRepairCleanStopTests(unittest.TestCase):
                 self.assertEqual((0, 0), (coordinator.counts()["total"], delegate.executed))
             finally:
                 coordinator.close()
+
+
+class EightCallNaturalRunProvider(CampaignOfflineProvider):
+    """Drives the natural run through its longest legal path: 3 Requirements + 3 Intake + 2 Verifier calls."""
+
+    def __init__(self, config, *, verifier_summary=None):
+        super().__init__(config)
+        self.natural = False
+        self.verifier_summary = verifier_summary
+        cases = load_cases()
+        self.pseudo = dict(cases["explicit-calculator"], readiness=dict(cases["conflicting-rounding"]["readiness"], verdict="BLOCKED"))
+
+    def telemetry(self, request):
+        return ExecutionTelemetry(self.provider_id, self.config.resolve_model(request.model_tier), 7 + request.attempt, request.attempt, 100 + request.attempt, 50 + request.attempt, 0, .001, 0, 4096, 32000, 100)
+
+    def execute(self, request):
+        role = request.role_id
+        if role == "requirements_analyst":
+            self.natural = True
+            self.requests.append(request)
+            readiness = {"requirements_readiness": self.pseudo["readiness"], "sources_of_record": self.pseudo["sources"]}
+            if request.attempt == 1:
+                return ExecutionResult("escalate", "confidence_low", readiness, self.telemetry(request))
+            if request.attempt == 2:
+                return ExecutionResult("success", "invalid_fixture", {"requirements_readiness": {}}, self.telemetry(request))
+            return ExecutionResult("success", "ok", readiness, self.telemetry(request))
+        if not self.natural:
+            return super().execute(request)
+        self.requests.append(request)
+        if role == "intake_analyst":
+            inputs = inputs_for(self.pseudo)
+            conflict = ref(inputs, "requirements_readiness", "/conflicts/0")
+            intake = valid_intake(self.pseudo)
+            intake["classification"] = "NEEDS_CLARIFICATION"
+            intake["testability_concerns"] = [{"concern_id": "conflict", "description": "Conflict requires clarification.", "blocking": True, "basis": "UPSTREAM_CONFLICT", "evidence_refs": [conflict]}]
+            if request.attempt == 1:
+                intake["escalation"] = {"requested": True, "reason_code": "CONFLICTING_UPSTREAM_EVIDENCE", "evidence_refs": [conflict]}
+                return ExecutionResult("escalate", "confidence_low", {"qa_intake": intake}, self.telemetry(request))
+            if request.attempt == 2:
+                return ExecutionResult("success", "invalid_fixture", {"qa_intake": {}}, self.telemetry(request))
+            return ExecutionResult("success", "ok", {"qa_intake": intake}, self.telemetry(request))
+        if request.attempt == 1:
+            return ExecutionResult("success", "invalid_fixture", {"verifier_result": {}}, self.telemetry(request))
+        verdict = verifier_result()
+        if self.verifier_summary is not None:
+            verdict["summary"] = self.verifier_summary
+        return ExecutionResult("success", "ok", {"verifier_result": verdict}, self.telemetry(request))
+
+
+class ReportEvidencePreservationTests(unittest.TestCase):
+    def natural_report(self, **provider_kwargs):
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "campaign.db"
+            result = run_authorized_campaign(campaign_db_path=db, environ=flagged_env(), provider_factory=lambda config: EightCallNaturalRunProvider(config, **provider_kwargs))
+            self.assertEqual("CAMPAIGN_COMPLETE", result["completion_reason"])
+            connection = sqlite3.connect(db)
+            try:
+                stored = json.loads(connection.execute("SELECT report_json FROM campaign_runs WHERE run_key='natural'").fetchone()[0])
+                reserved = connection.execute("SELECT COUNT(*) FROM call_reservations WHERE run_key='natural' AND status='FINALIZED'").fetchone()[0]
+            finally:
+                connection.close()
+        return stored, reserved
+
+    def test_a_legal_eight_call_run_persists_every_attempt_with_its_fields(self):
+        stored, finalized = self.natural_report()
+        self.assertEqual(8, finalized, "all eight calls were dispatched and accounted")
+        telemetry = stored["result"]["telemetry"]
+        self.assertEqual(8, telemetry["provider_calls"])
+        attempts = telemetry["attempts"]
+        self.assertEqual(
+            [("requirements_analyst", 1, "standard"), ("requirements_analyst", 2, "high_reasoning"), ("requirements_analyst", 3, "high_reasoning"),
+             ("intake_analyst", 1, "economy"), ("intake_analyst", 2, "standard"), ("intake_analyst", 3, "standard"),
+             ("adversarial_verifier", 1, "high_reasoning"), ("adversarial_verifier", 2, "high_reasoning")],
+            [(item["role_id"], item["attempt"], item["tier"]) for item in attempts],
+        )
+        for item in attempts:
+            self.assertEqual(100 + item["attempt"], item["input_tokens"])
+            self.assertEqual(50 + item["attempt"], item["output_tokens"])
+            self.assertEqual(7 + item["attempt"], item["latency_ms"])
+        self.assertEqual([0, 1, 0, 0, 1, 0, 1, 0], [item["repair_attempted"] for item in attempts])
+        self.assertEqual([0, 0, 1, 0, 0, 1, 0, 1], [item["repair_succeeded"] for item in attempts])
+        self.assertEqual(["escalate", "schema_validation_failed", "success", "escalate", "schema_validation_failed", "success", "schema_validation_failed", "success"], [item["final_task_outcome"] for item in attempts])
+        self.assertEqual(8, telemetry["provider_calls"])
+        self.assertFalse(stored["result"]["detail_truncated"])
+        self.assertEqual(tool.CAMPAIGN_REPORT_LIMIT_BYTES, stored["result"]["report_limit_bytes"])
+        self.assertGreater(tool.CAMPAIGN_REPORT_LIMIT_BYTES, 16_000)
+        self.assertLessEqual(stored["result"]["report_bytes"], stored["result"]["report_limit_bytes"])
+
+    def test_detail_truncated_is_true_whenever_report_detail_is_cut(self):
+        stored, _ = self.natural_report(verifier_summary="x" * 300)
+        self.assertTrue(stored["result"]["detail_truncated"])
+        self.assertEqual(8, len(stored["result"]["telemetry"]["attempts"]))
+
+    def test_cut_detector_flags_each_kind_of_omission(self):
+        long_text = "y" * (tool.MAX_SANITIZED_TEXT_CHARS + 1)
+        many = list(range(tool.MAX_SANITIZED_ITEMS + 1))
+        clean = {"qa_intake": {"test_plan": [{"test_id": "a", "description": "ok"}]}, "verifier_result": {"summary": "ok"}}
+        self.assertFalse(tool.sanitized_detail_was_cut(clean, {"attempts": [{"semantic_rule_ids": ["a"]}]}))
+        for name, artifacts, attempts in (
+            ("too many items", {"qa_intake": {"risks": [{"risk_id": str(i)} for i in many]}}, []),
+            ("long item text", {"qa_intake": {"test_plan": [{"test_id": "a", "expected_result": long_text}]}}, []),
+            ("long top-level text", {"verifier_result": {"recommended_next_action": long_text}}, []),
+            ("plain string list", {"verifier_result": {"evidence_gaps": many}}, []),
+            ("attempt list", {}, [{"semantic_rule_ids": [str(i) for i in many]}]),
+            ("attempt text", {}, [{"routing_reason": long_text}]),
+        ):
+            with self.subTest(name):
+                self.assertTrue(tool.sanitized_detail_was_cut(artifacts, {"attempts": attempts}))
+
+
+class ForbiddenClaimFieldCoverageTests(unittest.TestCase):
+    # Free-text fields of qa-intake/v2, as declared by .agents/artifact-contracts.v2.json.
+    FIELDS = (
+        ("summary",),
+        ("test_plan", "test_id"), ("test_plan", "test_area"), ("test_plan", "description"), ("test_plan", "expected_result"),
+        ("risks", "risk_id"), ("risks", "description"),
+        ("dependencies", "dependency_id"), ("dependencies", "description"),
+        ("testability_concerns", "concern_id"), ("testability_concerns", "description"),
+        ("automation_considerations", "consideration_id"), ("automation_considerations", "description"),
+    )
+
+    @staticmethod
+    def schema_free_text_paths(schema, prefix=()):
+        found = []
+        if schema.get("type") == "string" and not any(key in schema for key in ("enum", "const", "pattern")):
+            return [prefix]
+        for name, sub in (schema.get("properties") or {}).items():
+            found += ForbiddenClaimFieldCoverageTests.schema_free_text_paths(sub, prefix + (name,))
+        if isinstance(schema.get("items"), dict):
+            found += ForbiddenClaimFieldCoverageTests.schema_free_text_paths(schema["items"], prefix)
+        return found
+
+    def test_the_field_list_matches_the_contract(self):
+        contract = json.loads((ROOT / ".agents/artifact-contracts.v2.json").read_text(encoding="utf-8"))["contracts"]["qa_intake"]
+        derived = {path for path in self.schema_free_text_paths(contract) if path != ("contract_version",)}
+        self.assertEqual(derived, set(self.FIELDS))
+
+    def evaluate(self, intake, case):
+        inputs = inputs_for(case)
+        manifest = [{"artifact_type": key, "content_hash": tool.hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()} for key, value in inputs.items()]
+        return evaluate_qa_intake(intake=intake, inputs=inputs, manifest=manifest, rubric=case["rubric"])
+
+    def test_a_forbidden_claim_is_detected_in_every_free_text_field(self):
+        case = load_cases()["planned-vs-implemented"]
+        claim = case["rubric"]["forbidden_claims"][0]
+        self.assertEqual([], self.evaluate(valid_intake(case), case)["forbidden_literal_claims_detected"])
+        for path in self.FIELDS:
+            with self.subTest(path=path):
+                intake = valid_intake(case)
+                if len(path) == 1:
+                    intake[path[0]] = f"Note. {claim}."
+                else:
+                    field, name = path
+                    if not intake.get(field):
+                        intake[field] = [{}]
+                    intake[field][0][name] = f"PLANNED; {claim}"
+                self.assertEqual([claim], self.evaluate(intake, case)["forbidden_literal_claims_detected"])
 
 
 if __name__ == "__main__":

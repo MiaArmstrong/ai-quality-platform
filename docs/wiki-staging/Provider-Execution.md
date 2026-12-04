@@ -110,6 +110,8 @@ in temporary per-run storage and is not copied into campaign accounting.
 
 If the runtime issues a repair attempt that the fixed campaign attempt plan does not allow (for example an economy-tier Intake repair), the attempt is refused before any reservation or dispatch, the run is persisted as a sanitized `FAILED_INCOMPLETE` report with its paid attempts still accounted, and the campaign stops cleanly with `CAMPAIGN_STOPPED_OUT_OF_SCOPE_REPAIR`. A restart recognises that report and dispatches nothing. Flag, spend, ceiling and authorization refusals still abort.
 
+Campaign run reports keep every authorized attempt (up to eight per run) with its token, latency, validation and repair fields, and `detail_truncated` is true whenever a projected list or text field was shortened. The forbidden-claim check scans every free-text field of the `qa-intake/v2` contract, not only descriptions.
+
 The first authorized campaign dispatch ended with a connection error after its
 Sol reservation was durably marked `DISPATCHED`. Provider receipt and cost are
 unknown, so automatic retry remains forbidden and observed cost remains null.
