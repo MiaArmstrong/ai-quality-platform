@@ -189,9 +189,13 @@ def divide_by_zero_behavior_is_explicit(work_item: dict[str, Any]) -> bool:
     return all(marker in text for marker in ("divisor is zero", "divide_by_zero", "must reject"))
 
 
-def _bounded_text(value: Any) -> str:
+def _redacted_text(value: Any) -> str:
     text = re.sub(r"(?i)bearer\s+\S+", "Bearer [REDACTED]", str(value))
-    text = re.sub(r"sk-[A-Za-z0-9_-]{8,}", "[REDACTED]", text)
+    return re.sub(r"sk-[A-Za-z0-9_-]{8,}", "[REDACTED]", text)
+
+
+def _bounded_text(value: Any) -> str:
+    text = _redacted_text(value)
     return text if len(text) <= MAX_SANITIZED_TEXT_CHARS else text[: MAX_SANITIZED_TEXT_CHARS - 3] + "..."
 
 

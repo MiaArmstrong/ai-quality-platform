@@ -48,6 +48,8 @@ from tools.demo_multi_role_provider import (
     MAX_SANITIZED_ITEMS,
     MAX_SANITIZED_TEXT_CHARS,
     DeterministicQAIntakeExecutor,
+    _bounded_text,
+    _redacted_text,
     sanitized_demo_report,
 )
 
@@ -60,7 +62,9 @@ EXPANSION_CASES = ("ambiguous-calculator", "pagination-boundary")
 CAMPAIGN_MAX_CALLS = 29
 # Largest per-run call count the campaign authorizes (the natural run); the 5-call demo limit must not apply.
 CAMPAIGN_MAX_CALLS_PER_RUN = 8
-CAMPAIGN_REPORT_LIMIT_BYTES = 60_000  # below the 64000-byte persistence limit in complete_run
+PERSISTED_REPORT_LIMIT_BYTES = 64_000  # complete_run refuses larger stored reports
+CAMPAIGN_REPORT_LIMIT_BYTES = 48_000  # result section; leaves headroom for evaluation and accounting
+EVALUATION_LIST_CAP = 20
 MAX_INPUT_TOKENS = 32_000
 MAX_OUTPUT_TOKENS = 4_096
 EXPECTED_MODELS = {"economy": "gpt-5.6-luna", "standard": "gpt-5.6-terra", "high_reasoning": "gpt-5.6-sol"}
@@ -1571,7 +1575,7 @@ class CampaignCoordinator:
 
     def complete_run(self, run_key: str, report: Mapping[str, Any]) -> None:
         encoded = json.dumps(report, sort_keys=True, separators=(",", ":"))
-        if len(encoded.encode("utf-8")) > 64_000:
+        if len(encoded.encode("utf-8")) > PERSISTED_REPORT_LIMIT_BYTES:
             raise CampaignBudgetExceeded("sanitized campaign run report exceeds the persistent size limit")
         cursor = self.connection.execute("UPDATE campaign_runs SET status='COMPLETED',report_json=? WHERE run_key=? AND status='PENDING'", (encoded, run_key))
         if cursor.rowcount != 1:
@@ -2084,7 +2088,8 @@ _REPORT_TEXT_FIELDS = {"requirements_readiness": ("summary",), "verifier_result"
 
 
 def _text_cut(value: Any) -> bool:
-    return isinstance(value, str) and len(value) > MAX_SANITIZED_TEXT_CHARS
+    # Measured after redaction, because redaction can lengthen a string.
+    return isinstance(value, str) and len(_redacted_text(value)) > MAX_SANITIZED_TEXT_CHARS
 
 
 def _list_cut(values: Any, fields: tuple[str, ...] | None) -> bool:
@@ -2130,6 +2135,23 @@ def campaign_sanitized_report(engine: OrchestrationEngine, run_id: str) -> dict[
     return report
 
 
+_EVALUATION_TEXT_LISTS = ("canonical_errors", "unsupported_claims", "omissions", "critical_omissions", "forbidden_literal_claims_detected", "semantic_rule_ids")
+
+
+def bounded_evaluation(metrics: dict[str, Any]) -> dict[str, Any]:
+    """Redact and cap the model-derived evaluation lists; keep their full counts and say when cut."""
+    bounded = dict(metrics)
+    cut = False
+    for name in _EVALUATION_TEXT_LISTS:
+        values = list(bounded.get(name) or ())
+        bounded[f"{name}_count"] = len(values)
+        shortened = [_bounded_text(value) for value in values[:EVALUATION_LIST_CAP]]
+        cut = cut or len(values) > EVALUATION_LIST_CAP or any(shortened[index] != _redacted_text(values[index]) for index in range(len(shortened)))
+        bounded[name] = shortened
+    bounded["evaluation_detail_truncated"] = cut
+    return bounded
+
+
 def _post_scoring_report(
     *,
     engine: OrchestrationEngine,
@@ -2147,13 +2169,16 @@ def _post_scoring_report(
     if isinstance(intake, Mapping):
         inputs = {key: artifacts[key] for key in ("work_item", "requirements_readiness", "sources_of_record") if key in artifacts}
         manifest = [{"artifact_type": key, "content_hash": hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()} for key, value in inputs.items()]
-        metrics = evaluate_qa_intake(intake=intake, inputs=inputs, manifest=manifest, rubric=case["rubric"], verifier=verifier, telemetry=telemetry)
+        metrics = bounded_evaluation(evaluate_qa_intake(intake=intake, inputs=inputs, manifest=manifest, rubric=case["rubric"], verifier=verifier, telemetry=telemetry))
     blinded_id = hashlib.sha256(f'{SEED}:{case["case_id"]}:{arm}'.encode()).hexdigest()[:12]
+    result = campaign_sanitized_report(engine, run_id)
+    if metrics is not None and metrics.get("evaluation_detail_truncated"):
+        result["detail_truncated"] = True
     return {
         "scenario": case["case_id"],
         "blinded_arm_id": blinded_id,
         "unblinded_arm": arm,
-        "result": campaign_sanitized_report(engine, run_id),
+        "result": result,
         "evaluation": metrics,
         "campaign_reservation_state": {**coordinator.counts(), **coordinator.cost_summary(authorized_spend)},
     }
@@ -2203,6 +2228,9 @@ def run_authorized_campaign(
                 try:
                     run_id = engine.start(dict(case["work_item"]))
                 except RepairOutOfScope as exc:
+                    # Withdrawn authority (flag, spend, key) must abort, not end as a clean stop:
+                    # the scope refusal pre-empts the dispatch guard, so run the same re-check here.
+                    guard()
                     # The refusal happened before any reservation or dispatch; paid attempts stay accounted.
                     report = {
                         "scenario": case["case_id"], "unblinded_arm": arm, "run_status": FAILED_RUN_STATUS,

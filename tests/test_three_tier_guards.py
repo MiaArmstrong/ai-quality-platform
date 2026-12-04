@@ -10,7 +10,9 @@ sets a real API key or contacts a provider.
 """
 
 import contextlib
+import copy
 import dataclasses
+import importlib.util
 import io
 import json
 import sqlite3
@@ -76,6 +78,7 @@ def setUpModule():
 def tearDownModule():
     _ESTIMATOR.stop()
 
+_REAL_ESTIMATOR_CHECK = tool.input_estimator_available  # captured before the module fixture patches it
 MODELS = {"economy": "gpt-5.6-luna", "standard": "gpt-5.6-terra", "high_reasoning": "gpt-5.6-sol"}
 
 
@@ -1754,6 +1757,48 @@ class OutOfScopeRepairCleanStopTests(unittest.TestCase):
             self.assertEqual([], restarted[0].requests)
             self.assertEqual(state, self.read(db))
 
+    def test_withdrawn_authority_aborts_instead_of_stopping_cleanly(self):
+        for mode, message in (("flag", AUTHORIZATION_ENV), ("spend", "exceeds"), ("key", "credentials")):
+            with self.subTest(mode):
+                env = flagged_env()
+
+                class Withdrawing(self.InvalidEconomyIntake):
+                    def execute(self, request):
+                        result = super().execute(request)
+                        if request.role_id == "intake_analyst" and request.attempt == 1:
+                            if mode == "flag":
+                                env.pop(AUTHORIZATION_ENV, None)
+                            elif mode == "spend":
+                                env[SPEND_AUTHORIZATION_ENV] = "0.01"
+                            else:
+                                env.pop("OPENAI_API_KEY", None)
+                        return result
+
+                with tempfile.TemporaryDirectory() as directory:
+                    db = Path(directory) / "campaign.db"
+                    with self.assertRaisesRegex(CampaignBudgetExceeded, message):
+                        run_authorized_campaign(campaign_db_path=db, environ=env, provider_factory=lambda config: Withdrawing(config))
+                    state = self.read(db)
+                    self.assertEqual([], [key for key, _, report in state["runs"] if report and "FAILED_INCOMPLETE" in report])
+                    pending = [key for key, status, _ in state["runs"] if status == "PENDING"]
+                    self.assertEqual(1, len(pending))
+                    reservations = {key: status for key, status, _ in state["reservations"]}
+                    self.assertEqual("FINALIZED", reservations[f"{pending[0]}:intake_analyst:1"])
+                    self.assertNotIn(f"{pending[0]}:intake_analyst:2", reservations)
+                    self.assertNotIn("RESERVED", reservations.values())
+
+    def test_recovery_mode_scope_refusal_is_never_converted_to_a_clean_stop(self):
+        execution = recovery_execution_authorization()
+        with tempfile.TemporaryDirectory() as directory:
+            coordinator = CampaignCoordinator(Path(directory) / "c.db")
+            try:
+                wrapper = CampaignBudgetedDispatchExecutor(_Delegate(), coordinator, run_key="explicit-calculator:A", execution_scope=recovery_execution_scope(execution))
+                with self.assertRaises(tool.CampaignScopeRefusal) as caught:
+                    wrapper.prepare_request(role_id="intake_analyst", task_id="qa_intake", tier="economy", attempt=2, task_context={"repair_context": {"x": 1}})
+                self.assertNotIsInstance(caught.exception, tool.RepairOutOfScope)
+            finally:
+                coordinator.close()
+
     def test_safety_refusals_still_abort_rather_than_stop_cleanly(self):
         # A scope refusal that is not a runtime-issued repair keeps raising.
         scope = campaign_execution_scope("k", {"intake_analyst"})
@@ -1775,6 +1820,102 @@ class OutOfScopeRepairCleanStopTests(unittest.TestCase):
                 self.assertEqual((0, 0), (coordinator.counts()["total"], delegate.executed))
             finally:
                 coordinator.close()
+
+
+class EstimatorCheckTests(unittest.TestCase):
+    """The real availability check, not masked by the module fixture."""
+
+    def test_the_real_check_reflects_whether_tiktoken_is_importable(self):
+        self.assertIsNot(_REAL_ESTIMATOR_CHECK, tool.input_estimator_available, "module fixture is active")
+        self.assertEqual(importlib.util.find_spec("tiktoken") is not None, _REAL_ESTIMATOR_CHECK())
+
+    def test_preflight_refuses_through_the_real_check_when_tiktoken_is_missing(self):
+        with patch.object(tool, "input_estimator_available", _REAL_ESTIMATOR_CHECK), patch.object(importlib.util, "find_spec", return_value=None):
+            check = campaign_preflight(flagged_env(), campaign_db_path=Path("unused.db"), run_requested=True, preflight_only=False)
+        self.assertFalse(check["execution_authorized"])
+        self.assertFalse(check["input_estimator_available"])
+        self.assertIn("tiktoken estimator is unavailable", check["safety_errors"])
+
+    def test_preflight_accepts_through_the_real_check_when_tiktoken_is_present(self):
+        with patch.object(tool, "input_estimator_available", _REAL_ESTIMATOR_CHECK), patch.object(importlib.util, "find_spec", return_value=object()):
+            check = campaign_preflight(flagged_env(), campaign_db_path=Path("unused.db"), run_requested=True, preflight_only=False)
+        self.assertTrue(check["input_estimator_available"])
+        self.assertNotIn("tiktoken estimator is unavailable", check["safety_errors"])
+
+
+class ReportBoundsTests(unittest.TestCase):
+    def test_result_section_limit_leaves_headroom_below_the_persistence_limit(self):
+        self.assertGreater(tool.CAMPAIGN_REPORT_LIMIT_BYTES, 16_000)
+        self.assertLessEqual(tool.CAMPAIGN_REPORT_LIMIT_BYTES + 8_000, tool.PERSISTED_REPORT_LIMIT_BYTES)
+
+    def test_printed_preflight_contains_only_allow_listed_fields(self):
+        real = campaign_preflight
+
+        def with_extra(*args, **kwargs):
+            return {**real(*args, **kwargs), "unlisted_field": "must-not-print", "OPENAI_API_KEY": "must-not-print"}
+
+        out = io.StringIO()
+        with patch.dict("os.environ", flagged_env(), clear=True), patch.object(sys, "argv", ["three_tier_evaluation.py", "--preflight-only"]), patch.object(
+            tool, "campaign_preflight", side_effect=with_extra
+        ), contextlib.redirect_stdout(out):
+            campaign_main()
+        printed = json.loads(out.getvalue())["preflight"]
+        self.assertNotIn("must-not-print", out.getvalue())
+        self.assertTrue(set(printed) <= set(tool.PUBLIC_PREFLIGHT_FIELDS))
+
+    def test_the_cut_detector_measures_text_after_redaction(self):
+        text = "a" * 187 + "bearer x"
+        self.assertEqual(195, len(text))
+        self.assertTrue(tool.sanitized_detail_was_cut({"verifier_result": {"summary": text}}, {"attempts": []}))
+        self.assertFalse(tool.sanitized_detail_was_cut({"verifier_result": {"summary": "a" * 195}}, {"attempts": []}))
+
+    def test_a_secret_shaped_identifier_never_reaches_the_report_or_printed_output(self):
+        secret = "sk-abcdefghijkl123456"
+        cases = load_cases()
+
+        class BigIntake(CampaignOfflineProvider):
+            def execute(self, request):
+                result = super().execute(request)
+                if request.role_id != "intake_analyst" or result.outcome != "success" or "qa_intake" not in (result.artifacts or {}):
+                    return result
+                intake = copy.deepcopy(result.artifacts["qa_intake"])
+                case = next(c for c in cases.values() if c["rubric"]["critical_test_areas"][0] == intake["test_plan"][0]["test_area"])
+                if case["case_id"] != "conflicting-rounding":
+                    return result
+                inputs = inputs_for(case)
+                for index in range(450):
+                    # Valid but non-gold evidence (a work-item requirement), so each extra is an unsupported claim.
+                    item = dict(intake["test_plan"][0])
+                    # The "a-" prefix sorts it inside the capped, sorted evaluation list.
+                    item["test_id"] = (f"a-{secret}" if index == 0 else f"extra-{index:04d}-") + "u" * 120
+                    item["test_area"] = f"extra-area-{index}"
+                    item["basis"] = "EXPLICIT_REQUIREMENT"
+                    item["scope_status"] = "CURRENT"
+                    item["evidence_refs"] = [ref(inputs, "work_item", "/requirements/0")]
+                    intake["test_plan"].append(item)
+                return ExecutionResult(result.outcome, result.reason_code, {**result.artifacts, "qa_intake": intake}, result.telemetry)
+
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "campaign.db"
+            result = run_authorized_campaign(campaign_db_path=db, environ=flagged_env(), provider_factory=lambda config: BigIntake(config))
+            self.assertEqual("CAMPAIGN_COMPLETE", result["completion_reason"])
+            connection = sqlite3.connect(db)
+            try:
+                stored = [(status, report) for status, report in connection.execute("SELECT status,report_json FROM campaign_runs")]
+            finally:
+                connection.close()
+        self.assertEqual({"COMPLETED"}, {status for status, _ in stored})
+        for _, report in stored:
+            self.assertLess(len(report.encode("utf-8")), tool.PERSISTED_REPORT_LIMIT_BYTES - 8_000)
+            self.assertNotIn(secret, report)
+        printed = json.dumps(tool.public_campaign_result(result), sort_keys=True)
+        self.assertNotIn(secret, printed)
+        big = [json.loads(report) for _, report in stored if json.loads(report)["evaluation"] and json.loads(report)["evaluation"]["unsupported_claims_count"] > 100]
+        self.assertTrue(big)
+        evaluation = big[0]["evaluation"]
+        self.assertLessEqual(len(evaluation["unsupported_claims"]), tool.EVALUATION_LIST_CAP)
+        self.assertTrue(evaluation["evaluation_detail_truncated"])
+        self.assertTrue(big[0]["result"]["detail_truncated"])
 
 
 class EightCallNaturalRunProvider(CampaignOfflineProvider):
@@ -1860,7 +2001,6 @@ class ReportEvidencePreservationTests(unittest.TestCase):
         self.assertEqual(8, telemetry["provider_calls"])
         self.assertFalse(stored["result"]["detail_truncated"])
         self.assertEqual(tool.CAMPAIGN_REPORT_LIMIT_BYTES, stored["result"]["report_limit_bytes"])
-        self.assertGreater(tool.CAMPAIGN_REPORT_LIMIT_BYTES, 16_000)
         self.assertLessEqual(stored["result"]["report_bytes"], stored["result"]["report_limit_bytes"])
 
     def test_detail_truncated_is_true_whenever_report_detail_is_cut(self):
