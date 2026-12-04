@@ -1573,6 +1573,21 @@ class CampaignCoordinator:
         self.connection.commit()
         return "RETRYABLE", None
 
+    def record_failure_snapshot(self, run_key: str, report: Mapping[str, Any]) -> None:
+        """Store a failed run's sanitized evidence without completing the run.
+
+        The run stays PENDING, so resume, replay refusal and gate rules are unchanged; only a run
+        with no stored report can receive one, and an oversize snapshot is reduced to its classification.
+        """
+        encoded = json.dumps(report, sort_keys=True, separators=(",", ":"))
+        if len(encoded.encode("utf-8")) > PERSISTED_REPORT_LIMIT_BYTES:
+            minimal = {**{key: report[key] for key in ("scenario", "unblinded_arm", "run_status", "failure") if key in report}, "result": None, "detail_truncated": True}
+            encoded = json.dumps(minimal, sort_keys=True, separators=(",", ":"))
+        cursor = self.connection.execute("UPDATE campaign_runs SET report_json=? WHERE run_key=? AND status='PENDING' AND report_json IS NULL", (encoded, run_key))
+        if cursor.rowcount != 1:
+            raise CampaignBudgetExceeded("failure snapshot does not match a pending run without a stored report")
+        self.connection.commit()
+
     def complete_run(self, run_key: str, report: Mapping[str, Any]) -> None:
         encoded = json.dumps(report, sort_keys=True, separators=(",", ":"))
         if len(encoded.encode("utf-8")) > PERSISTED_REPORT_LIMIT_BYTES:
@@ -2357,9 +2372,27 @@ def run_authorized_recovery(
                     run_id = engine.start(dict(case["work_item"]))
                 except Exception as exc:
                     scope.mark_complete()
+                    # The temporary runtime store is deleted next: persist a bounded snapshot of the completed
+                    # attempts first. The run stays PENDING, so recovery and restart semantics are unchanged.
+                    snapshot_persisted = False
+                    try:
+                        run_row = store.connection.execute("SELECT run_id FROM runs LIMIT 1").fetchone()
+                        snapshot = campaign_sanitized_report(engine, run_row["run_id"]) if run_row is not None else None
+                        note = None if snapshot is not None else "no runtime run existed when recovery failed"
+                    except Exception:
+                        snapshot, note = None, "attempt snapshot could not be read from the runtime store"
+                    try:
+                        coordinator.record_failure_snapshot(run_key, {
+                            "scenario": reconciliation.scenario, "unblinded_arm": reconciliation.arm, "run_status": FAILED_RUN_STATUS,
+                            "failure": {"classification": "RECOVERY_EXECUTION_FAILED", "exception_type": exc.__class__.__name__, "snapshot_note": note},
+                            "result": snapshot,
+                        })
+                        snapshot_persisted = True
+                    except Exception:
+                        snapshot_persisted = False
                     return {
                         "completion_reason": "RECOVERY_SCOPE_COMPLETE",
-                        "terminal_failure": {"exception_type": exc.__class__.__name__, "message": getattr(exc, "safe_message", "provider or recovery execution failed")},
+                        "terminal_failure": {"exception_type": exc.__class__.__name__, "message": getattr(exc, "safe_message", "provider or recovery execution failed"), "failure_snapshot_persisted": snapshot_persisted},
                         "campaign": {**coordinator.counts(), **coordinator.cost_summary(authorized_spend), **coordinator.recovery_summary(), **coordinator.recovery_scope_audit(reconciliation)},
                     }
                 report = _post_scoring_report(engine=engine, run_id=run_id, case=case, arm=reconciliation.arm, coordinator=coordinator, authorized_spend=authorized_spend)

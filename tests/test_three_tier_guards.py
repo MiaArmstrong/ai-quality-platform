@@ -1408,6 +1408,71 @@ class RecoveryRunnerRefusalTests(unittest.TestCase):
         self.assertEqual(1, len(after[3]))
         self.assertEqual(before, after)
 
+    class InvalidThenFailing(CampaignOfflineProvider):
+        """Replacement returns repairable invalid output; the repair then throws or the clock expires."""
+
+        def __init__(self, config, *, mode, env=None):
+            super().__init__(config)
+            self.mode, self.env = mode, env
+
+        def execute(self, request):
+            self.requests.append(request)
+            if request.attempt == 1:
+                if self.mode == "refused":
+                    self.env.pop("OPENAI_API_KEY", None)  # credentials vanish before the repair dispatches
+                telemetry = ExecutionTelemetry(self.provider_id, self.config.resolve_model(request.model_tier), 7, request.attempt, 10, 5, 0, .002, 0, 4096, 32000, 100)
+                return ExecutionResult("success", "offline_invalid_fixture", {"verifier_result": {}}, telemetry)
+            raise RuntimeError("synthetic repair failure")
+
+    def stored_run(self):
+        connection = sqlite3.connect(self.db)
+        try:
+            status, report = connection.execute("SELECT status,report_json FROM campaign_runs WHERE run_key='explicit-calculator:A'").fetchone()
+        finally:
+            connection.close()
+        return status, (json.loads(report) if report else None)
+
+    def assert_snapshot(self, result):
+        self.assertIn("terminal_failure", result)
+        self.assertTrue(result["terminal_failure"]["failure_snapshot_persisted"])
+        status, report = self.stored_run()
+        self.assertEqual("PENDING", status, "the run is not completed, so recovery semantics are unchanged")
+        self.assertEqual("RECOVERY_EXECUTION_FAILED", report["failure"]["classification"])
+        first = report["result"]["telemetry"]["attempts"][0]
+        self.assertEqual(("adversarial_verifier", 1, "high_reasoning"), (first["role_id"], first["attempt"], first["tier"]))
+        self.assertEqual((10, 5, 7), (first["input_tokens"], first["output_tokens"], first["latency_ms"]))
+        self.assertEqual("schema_validation_failed", first["final_task_outcome"])
+        self.assertEqual("gpt-5.6-sol", first["model"])
+        self.assertLess(len(json.dumps(report).encode("utf-8")), tool.PERSISTED_REPORT_LIMIT_BYTES - 8_000)
+
+    def test_failed_replacement_evidence_is_persisted_when_its_repair_throws(self):
+        result = run_authorized_recovery(campaign_db_path=self.db, environ=self.env(), provider_factory=lambda config: self.InvalidThenFailing(config, mode="throws"), now_provider=lambda: self.now)
+        self.assert_snapshot(result)
+
+    def test_failed_replacement_evidence_is_persisted_when_its_repair_is_refused_before_dispatch(self):
+        env = self.env()
+        providers = []
+
+        def factory(config):
+            providers.append(self.InvalidThenFailing(config, mode="refused", env=env))
+            return providers[0]
+
+        result = run_authorized_recovery(campaign_db_path=self.db, environ=env, provider_factory=factory, now_provider=lambda: self.now)
+        self.assert_snapshot(result)
+        self.assertEqual([1], [request.attempt for request in providers[0].requests], "the repair was never dispatched")
+
+    def test_the_snapshot_does_not_make_the_paid_recovery_replayable(self):
+        result = run_authorized_recovery(campaign_db_path=self.db, environ=self.env(), provider_factory=lambda config: self.InvalidThenFailing(config, mode="throws"), now_provider=lambda: self.now)
+        self.assert_snapshot(result)
+        before = (self.snapshot(), self.stored_run())
+        later = self.now + timedelta(minutes=1)
+        fresh = recovery_execution_authorization(reconciliation=self.reconciliation, now=later, authorization_id="recovery-execution-auth-002")
+        replayed = []
+        with self.assertRaises(CampaignBudgetExceeded):
+            run_authorized_recovery(campaign_db_path=self.db, environ=self.env(fresh), provider_factory=lambda config: replayed.append(self.InvalidThenFailing(config, mode="throws")) or replayed[-1], now_provider=lambda: later)
+        self.assertTrue(all(not provider.requests for provider in replayed), "no second dispatch")
+        self.assertEqual(before, (self.snapshot(), self.stored_run()))
+
     def test_a_dispatch_failure_is_never_retried_and_consumes_the_authorization(self):
         class Failing(CampaignOfflineProvider):
             def execute(self, request):
