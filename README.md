@@ -36,8 +36,11 @@ Opt-in provider demonstrations enforce configured request-token and call limits;
 usage and cost estimates are recorded when the required data is available.
 Spending limits do not substitute for authorization. The
 [guarded three-tier evaluation tool](tools/three_tier_evaluation.py) keeps real
-execution behind an explicit flag, separate authorization, and spend and call
-caps; no real campaign has been approved or run. These are application-level
+execution behind an explicit run mode, an authorization environment variable, and
+spend and call caps. Its execution and recovery history, including an interrupted
+dispatch and an out-of-scope call, is recorded in
+[Provider Execution](docs/wiki-staging/Provider-Execution.md); no
+controlled-comparison result is claimed. These are application-level
 controls: the runtime remains single-runner, and real side-effect adapters are
 not enabled. See [Authorization and Human Gates](docs/wiki-staging/Authorization-and-Human-Gates.md)
 and [Provider Execution](docs/wiki-staging/Provider-Execution.md) for the implemented
@@ -171,8 +174,8 @@ versioned, evidence-bound `qa_intake/v2` contract for a controlled Intake
 Analyst economy-tier evaluation. A guarded runner now requires explicit human
 authorization, a persistent campaign database, `service_tier=default`, complete
 pricing and token budgets, and a derived ceiling within the configured spend
-authorization. Real execution remains disabled; this is not yet a demonstrated
-economy-tier result.
+authorization. Real execution requires the guards described above; no
+economy-tier result is claimed.
 
 ## Adversarial verification
 
