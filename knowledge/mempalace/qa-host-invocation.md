@@ -1,7 +1,7 @@
 # QA host invocation boundary
 
 **Status:** working  
-**Last reviewed:** 2026-09-25
+**Last reviewed:** 2026-12-07
 
 Repository runtime checks apply after entry; they do not establish that a native
 host invoked a requested skill. Existing direct-runtime tests cannot prove host
@@ -26,6 +26,6 @@ the evaluator gate. Do not substitute completion status for result receipt.
 Canonical pointers: [Agent System](https://github.com/MiaArmstrong/ai-quality-platform/wiki/Agent-System)
 and [Testing Strategy](https://github.com/MiaArmstrong/ai-quality-platform/wiki/Testing-Strategy).
 As of 2026-09-25, these pages' execution-status descriptions lagged current
-source (historical note; the staged copies under `docs/wiki-staging/` have since
-been updated, and live Wiki publication state is unverified here). Publication
-and synchronization remain part of the eventual approved change.
+source. The staged copies under `docs/wiki-staging/` have since been updated; the
+live Wiki had not been republished as of 2026-12-07. Publication and
+synchronization remain part of the eventual approved change.

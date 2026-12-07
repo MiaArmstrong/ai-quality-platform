@@ -19,7 +19,7 @@ Raw outputs remain in a local, git-ignored runtime artifact area:
 | issue-13-capture-02 | Ephemeral with network access; skill read succeeded; delegation failed with no thread ID; host exited 0 |
 | issue-13-capture-03 | Normal persistence with network access; skill read succeeded; host exited 0; parent narrative claimed a child completed |
 
-Each directory contains prompt.txt, sample.md, host.jsonl and host.stderr.txt.
+Each capture contains prompt.txt, sample.md, host.jsonl and host.stderr.txt.
 No raw host output is committed. Host exit zero is not a passing evidence result.
 
 ## Inspection of the completed persistent capture

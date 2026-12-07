@@ -69,7 +69,8 @@ Canonical [Agent System](https://github.com/MiaArmstrong/ai-quality-platform/wik
 [Architecture](https://github.com/MiaArmstrong/ai-quality-platform/wiki/Architecture)
 and [Testing Strategy](https://github.com/MiaArmstrong/ai-quality-platform/wiki/Testing-Strategy)
 were retrieved. Their Architect-only execution description lags the committed
-multi-role demo (as of 2026-09-25; historical, since updated in staging). Current source takes precedence; synchronization belongs in the
+multi-role demo (observed 2026-09-25; `docs/wiki-staging/` has since been updated,
+but the live Wiki still carried this wording as of 2026-12-07). Current source takes precedence; synchronization belongs in the
 eventual fix. This drift is not proven to have caused host non-entry.
 
 Official [skill documentation](https://learn.chatgpt.com/docs/build-skills)
