@@ -18,8 +18,9 @@ The offline `qa-three-tier-demo` infrastructure adds a controlled three-case
 pilot dataset with independent gold rubrics, seeded arm ordering, blinded
 verifier context, versioned `qa_intake/v2` evidence references, and persistent
 campaign call reservations. It is a demonstration dataset, not a statistically
-meaningful benchmark. Real provider evaluation remains disabled pending a
-separate human approval and complete Luna pricing.
+meaningful benchmark. Real provider evaluation runs only behind the guards
+described on the Provider Execution page, which records its execution and
+recovery history; no controlled-comparison result is claimed.
 
 ## Continuous integration
 
