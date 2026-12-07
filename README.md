@@ -12,6 +12,56 @@ roles have explicit responsibilities, workflows and artifacts have typed
 contracts, model selection is separated from provider configuration, and human
 judgment remains part of high-impact decisions.
 
+## What This Project Demonstrates
+
+### A. Adversarial Testing and Reliability
+
+An approval supplied by a caller must not authorize a gated action. Adversarial
+review of the first executable milestone found that a caller could construct an
+approval record and bypass that boundary. Investigation traced the trust decision
+to caller-supplied approval data. The correction resolves approval authority from
+persisted runtime state and checks the run, capability, resource, and current
+evidence instead. [Authorization regression tests](tests/test_authorization.py)
+exercise forged and stale approvals, a genuine persisted approval, scope
+mismatches, and evidence changes; [runtime tests](tests/test_automate_runtime.py)
+also check gate invalidation. These are concrete checks of the invariant, not a
+claim that every authorization bypass has been eliminated.
+
+### B. Authorization and Governance
+
+[Capability policy](orchestration/authorization.py) is default-deny and scoped by
+role, task, and resource. A gate requirement does not itself grant permission.
+The runtime binds human approvals to evidence and invalidates stale approvals.
+Opt-in provider demonstrations enforce configured request-token and call limits;
+usage and cost estimates are recorded when the required data is available.
+Spending limits do not substitute for authorization. The
+[guarded three-tier evaluation tool](tools/three_tier_evaluation.py) keeps real
+execution behind an explicit run mode, an authorization environment variable, and
+spend and call caps. Its execution and recovery history, including an interrupted
+dispatch and an out-of-scope call, is recorded in
+[Provider Execution](docs/wiki-staging/Provider-Execution.md); no
+controlled-comparison result is claimed. These are application-level
+controls: the runtime remains single-runner, and real side-effect adapters are
+not enabled. See [Authorization and Human Gates](docs/wiki-staging/Authorization-and-Human-Gates.md)
+and [Provider Execution](docs/wiki-staging/Provider-Execution.md) for the implemented
+boundaries and limitations.
+
+### C. Evidence-Based Evaluation
+
+A successful provider request is not sufficient evidence of successful agent
+work. The [provider-neutral executor](orchestration/provider_executor.py) checks
+the canonical output envelope and artifact schemas, then applies semantic
+validation before accepting artifacts. The evidence-bound `qa_intake/v2`
+contract is semantically checked so evidence references must resolve against
+supplied artifacts and content hashes, and task nodes can declare an
+authoritative [routing override](tests/test_node_routing.py). Invalid output can
+receive one bounded, evidence-preserving repair attempt. Workflow outcomes include escalation and
+insufficient evidence, while persisted artifacts, provider attempts, routing,
+and audit events make decisions inspectable. See the [provider tests](tests/test_provider_adapter.py),
+[multi-role workflow tests](tests/test_multi_role_workflow.py),
+[intake contract tests](tests/test_qa_intake_v2.py), and
+[Testing Strategy](docs/wiki-staging/Testing-Strategy.md).
+
 ## Why I built it
 
 LLM agents can generate useful work, but production-minded use requires more
@@ -124,8 +174,8 @@ versioned, evidence-bound `qa_intake/v2` contract for a controlled Intake
 Analyst economy-tier evaluation. A guarded runner now requires explicit human
 authorization, a persistent campaign database, `service_tier=default`, complete
 pricing and token budgets, and a derived ceiling within the configured spend
-authorization. Real execution remains disabled; this is not yet a demonstrated
-economy-tier result.
+authorization. Real execution requires the guards described above; no
+economy-tier result is claimed.
 
 ## Adversarial verification
 
