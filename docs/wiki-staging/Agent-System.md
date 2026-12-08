@@ -45,7 +45,8 @@ positive path reached a pending human `qa_signoff` gate, which was not
 auto-approved. The runtime remains single-runner, no real side-effect adapters
 exist, and registry presence alone still does not imply real-provider use.
 
-The separate `qa-three-tier-demo` is currently offline-only. It prepares a
-bounded Intake Analyst economy-tier evaluation while retaining
-`qa-provider-demo` as the deterministic-intake regression baseline. No economy
-provider result has been demonstrated yet.
+The separate `qa-three-tier-demo` prepares a bounded Intake Analyst
+economy-tier evaluation while retaining `qa-provider-demo` as the
+deterministic-intake regression baseline. Its tool can dispatch real provider
+calls only under separate human authorization; no economy-tier evaluation
+result is claimed (see the Provider Execution page).

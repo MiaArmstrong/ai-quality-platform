@@ -96,8 +96,8 @@ pending `qa_signoff` gate. The gate was not auto-approved. Before temporary
 SQLite cleanup, the demo emits a bounded sanitized summary of accepted verdicts,
 selected findings, gate evidence hashes, state, and telemetry. Raw provider
 output is excluded from this summary. No side-effect adapters are enabled, the
-runtime remains single-runner, and economy-tier real-provider execution remains
-outstanding.
+runtime remains single-runner, and an accepted economy-tier real-provider
+result remains outstanding.
 
 The optional smoke test is disabled by default and runs one harmless, read-only
 Architect task with no tools or outward actions. Success requires both declared

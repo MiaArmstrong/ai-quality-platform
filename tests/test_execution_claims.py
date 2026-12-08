@@ -20,6 +20,7 @@ STALE_DOC_PHRASES = (
     "real provider evaluation remains disabled",
     "no economy-tier role has completed a real-provider run",
     "no real economy-tier execution has been authorized or demonstrated",
+    "currently offline-only",
 )
 
 
@@ -60,7 +61,12 @@ class ExecutionClaimTests(unittest.TestCase):
     def test_docs_do_not_claim_real_execution_is_disabled(self) -> None:
         docs = sorted((ROOT / "docs" / "wiki-staging").glob("*.md"))
         self.assertGreater(len(docs), 0, "no wiki-staging docs found")
-        files = [ROOT / "README.md", *docs]
+        files = [
+            ROOT / "README.md",
+            ROOT / "orchestration" / "README.md",
+            *docs,
+            *sorted((ROOT / "knowledge" / "mempalace").glob("*.md")),
+        ]
         for path in files:
             with self.subTest(path=path.name):
                 self.assertEqual([], _stale_hits(_read(path)))
