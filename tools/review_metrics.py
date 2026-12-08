@@ -15,9 +15,10 @@ Metric definitions
 - Every percentage is printed with numerator/denominator. A zero denominator
   prints "no data", never 0% or 100%.
 - findings per review_round counts confirmed findings by round.
-- Outcome and status are the EFFECTIVE ones: the latest `decision` record for a
-  finding (line order) replaces the finding's own, so a PROPOSED finding counts
-  once a later decision CONFIRMS it. Decisions never edit earlier lines.
+- Outcome and status are the EFFECTIVE ones (see review_ledger.effective_findings):
+  the latest CONFIRMED decision, else the latest decision, else the finding's own;
+  "latest" is line order. A PROPOSED decision after a confirmed outcome never changes
+  the metrics; it is counted as a pending proposal. Decisions never edit earlier lines.
 - escaped defects are counted from escaped_defect records (not per reviewer).
 
 Exit codes: 0 report produced (including empty ledger), 1 ledger invalid.
@@ -65,6 +66,7 @@ def compute_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
             "total_findings": len(mine),
             "confirmed": total,
             "unconfirmed_proposed": len(mine) - total,
+            "pending_proposals_on_confirmed": sum(len(r["pending_proposals"]) for r in confirmed),
             "outcomes": {o: by_outcome[o] for o in OUTCOMES},
             "precision": ratio(valid, valid + by_outcome["INVALID"]),
             "duplicate_share": ratio(by_outcome["DUPLICATE"], total),
@@ -91,6 +93,8 @@ def render_text(metrics: dict[str, Any]) -> str:
     for name, m in metrics["reviewers"].items():
         lines.append(f"Reviewer: {name}")
         lines.append(f"  total findings recorded: {m['total_findings']} (confirmed {m['confirmed']}, unconfirmed/PROPOSED {m['unconfirmed_proposed']})")
+        if m["pending_proposals_on_confirmed"]:
+            lines.append(f"  pending proposals on already-confirmed findings (not counted): {m['pending_proposals_on_confirmed']}")
         lines.append("  confirmed by outcome: " + ", ".join(f"{o}={m['outcomes'][o]}" for o in OUTCOMES))
         lines.append(f"  precision {format_ratio(m['precision'])}  [excludes UNKNOWN and DUPLICATE]")
         lines.append(f"  duplicate share {format_ratio(m['duplicate_share'])}")

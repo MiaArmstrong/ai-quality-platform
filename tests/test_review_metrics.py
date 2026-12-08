@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from tools import review_metrics
-from tools.review_ledger import DEFAULT_LEDGER, read_ledger, validate_ledger
+from tools.review_ledger import DEFAULT_LEDGER, effective_findings, read_ledger, validate_ledger
 from tools.validate_contracts import validate_repository
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -187,10 +187,79 @@ class DecisionTests(unittest.TestCase):
         ]
         self.assertEqual(self.precision(lines)["outcomes"]["VALID_FIXED"], 1)
         self.assertEqual(self.precision(lines)["outcomes"]["INVALID"], 0)
-        # A CONFIRMED outcome can be re-decided back to PROPOSED, which removes it from the metrics.
-        lines.append(decision(outcome="VALID_FIXED", outcome_status="PROPOSED", decided_at="2026-01-07T00:00:00Z"))
+        # A later CONFIRMED decision re-decides a CONFIRMED outcome.
+        lines.append(decision(outcome="INVALID", decided_at="2026-01-07T00:00:00Z"))
         m = self.precision(lines)
+        self.assertEqual((m["outcomes"]["INVALID"], m["outcomes"]["VALID_FIXED"]), (1, 0))
+
+    def test_proposed_decision_after_confirmed_is_ignored_and_listed_pending(self):
+        for lines in (
+            [finding(), decision(outcome="INVALID", outcome_status="PROPOSED")],  # confirmed on the finding itself
+            [finding(outcome_status="PROPOSED"), decision(), decision(outcome="INVALID", outcome_status="PROPOSED")],
+        ):
+            m = self.precision(lines)
+            self.assertEqual((m["confirmed"], m["unconfirmed_proposed"]), (1, 0))
+            self.assertEqual((m["outcomes"]["VALID_FIXED"], m["outcomes"]["INVALID"]), (1, 0))
+            self.assertEqual(m["precision"], {"numerator": 1, "denominator": 1, "percent": 100.0})
+            self.assertEqual(m["pending_proposals_on_confirmed"], 1)
+        text = review_metrics.render_text(metrics_for(LedgerFile(self, lines).path))
+        self.assertIn("pending proposals on already-confirmed findings (not counted): 1", text)
+
+    def test_confirmed_after_confirmed_wins(self):
+        m = self.precision([finding(), decision(outcome="INVALID")])
+        self.assertEqual((m["outcomes"]["INVALID"], m["outcomes"]["VALID_FIXED"]), (1, 0))
+
+    def test_proposed_after_proposed_wins_while_nothing_confirmed(self):
+        m = self.precision([finding(outcome_status="PROPOSED"), decision(outcome="INVALID", outcome_status="PROPOSED")])
         self.assertEqual((m["confirmed"], m["unconfirmed_proposed"]), (0, 1))
+        records = [r for _, r in read_ledger(LedgerFile(self, [finding(outcome_status="PROPOSED"), decision(outcome="INVALID", outcome_status="PROPOSED")]).path)[0]]
+        self.assertEqual(effective_findings(records)[0]["outcome"], "INVALID")
+
+    def test_line_order_not_decided_at_decides_latest(self):
+        m = self.precision([
+            finding(outcome_status="PROPOSED"),
+            decision(outcome="VALID_FIXED", decided_at="2026-02-01T00:00:00Z"),
+            decision(outcome="INVALID", decided_at="2026-01-01T00:00:00Z"),  # later line, earlier timestamp
+        ])
+        self.assertEqual((m["outcomes"]["INVALID"], m["outcomes"]["VALID_FIXED"]), (1, 0))
+
+    def test_decision_clears_links_of_replaced_outcome_in_effective_output(self):
+        lines = [finding(finding_ref=ref(1)),
+                 finding(finding_ref=ref(2), outcome="DUPLICATE", duplicate_of=ref(1)),
+                 finding(finding_ref=ref(3), outcome="VALID_DEFERRED", deferred_issue="#9101"),
+                 decision(finding_ref=ref(2), outcome="INVALID"),
+                 decision(finding_ref=ref(3), outcome="VALID_FIXED")]
+        records, errors = read_ledger(LedgerFile(self, lines).path)
+        self.assertEqual(errors, [])
+        by_ref = {f["finding_ref"]: f for f in effective_findings([r for _, r in records])}
+        for n in (2, 3):
+            self.assertNotIn("duplicate_of", by_ref[ref(n)])
+            self.assertNotIn("deferred_issue", by_ref[ref(n)])
+
+    def test_self_duplicate_rejected_for_finding_and_decision(self):
+        own = validate_ledger(LedgerFile(self, [finding(outcome="DUPLICATE", duplicate_of=BASE_FINDING["finding_ref"])]).path)
+        self.assertEqual(len(own), 1, own)
+        self.assertIn("ledger.jsonl:1", own[0])
+        self.assertIn("itself", own[0])
+        via = validate_ledger(LedgerFile(self, [finding(), decision(outcome="DUPLICATE", duplicate_of=BASE_FINDING["finding_ref"])]).path)
+        self.assertEqual(len(via), 1, via)
+        self.assertIn("ledger.jsonl:2", via[0])
+        self.assertIn("itself", via[0])
+
+    def test_duplicate_cycle_rejected_but_chain_and_broken_cycle_ok(self):
+        f1, f2, f3 = (finding(finding_ref=ref(n)) for n in (1, 2, 3))
+        d21 = decision(finding_ref=ref(2), outcome="DUPLICATE", duplicate_of=ref(1))
+        d12 = decision(finding_ref=ref(1), outcome="DUPLICATE", duplicate_of=ref(2))
+        errors = validate_ledger(LedgerFile(self, [f1, f2, d21, d12]).path)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("cycle", errors[0])
+        self.assertIn("line 1", errors[0])
+        self.assertIn("line 2", errors[0])
+        # A chain (3 -> 2 -> 1) is not a cycle, and a cycle broken by a later decision is not effective.
+        d32 = decision(finding_ref=ref(3), outcome="DUPLICATE", duplicate_of=ref(2))
+        self.assertEqual(validate_ledger(LedgerFile(self, [f1, f2, f3, d21, d32]).path), [])
+        broken = decision(finding_ref=ref(1), outcome="INVALID")
+        self.assertEqual(validate_ledger(LedgerFile(self, [f1, f2, d21, d12, broken]).path), [])
 
     def test_decision_can_change_outcome_and_precision(self):
         base = [
@@ -230,12 +299,24 @@ class StrictFieldTests(unittest.TestCase):
         return validate_ledger(LedgerFile(self, lines).path)
 
     def test_timestamps_must_be_datetimes_with_offset(self):
-        for bad in ("yesterday", "2026-01-01", "2026-01-01T00:00:00", "2026-13-45T00:00:00Z"):
+        bad_values = (
+            "yesterday", "2026-01-01", "2026-01-01T00:00:00", "2026-13-45T00:00:00Z",
+            "20260101T000000Z",  # basic format
+            "2026-W01-1T00:00:00Z",  # week date
+            "2026-01-01T00Z",  # hour only
+            "2026-01-01 00:00:00Z",  # space instead of T
+            "2026-01-01T00:00:00+02:00:30",  # second-level offset
+            "2026-01-01T00:00:00+0530",  # no colon
+            "2026-01-01T00:00:00+02",  # hour-only offset
+            "2026-01-01T00:00:00.Z",  # empty fraction
+        )
+        for bad in bad_values:
             errors = self.errors([finding(decided_at=bad)])
             self.assertEqual(len(errors), 1, (bad, errors))
             self.assertIn("ledger.jsonl:1", errors[0])
             self.assertIn("decided_at", errors[0])
-        for good in ("2026-01-01T00:00:00Z", "2026-01-01T00:00:00+02:00"):
+        for good in ("2026-01-01T00:00:00Z", "2026-01-01T00:00:00z", "2026-01-01T00:00:00+02:00",
+                     "2026-01-01T00:00:00.123Z", "2026-01-01T00:00:00.123456789-05:30"):
             self.assertEqual(self.errors([finding(decided_at=good)]), [])
         errors = self.errors([BASE_ESCAPED, dict(BASE_ESCAPED, defect_ref="https://example.com/issues/1", recorded_at="soon")])
         self.assertEqual(len(errors), 1, errors)

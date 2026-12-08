@@ -5,16 +5,17 @@ Validation rules beyond the JSON schema (.agents/schemas/review-finding.v1.schem
 - finding_ref is unique across finding records;
 - duplicate_of must equal the finding_ref of an EARLIER finding line;
 - a `decision` record's finding_ref must match a finding on an EARLIER line;
-- decided_at / recorded_at must be ISO-8601 date-times with a timezone offset
+- decided_at / recorded_at must be RFC 3339 date-times (timezone required)
   (checked explicitly: jsonschema's "format" needs an optional package that is
   not a repository dependency).
-The effective outcome of a finding is the latest decision (line order) for its
-finding_ref, else the finding's own outcome/outcome_status (see effective_findings).
+duplicate_of may not reference the record's own finding_ref, and effective duplicate
+links may not form a cycle. Effective outcome rules: see effective_findings.
 An empty ledger (zero records) is valid. Errors name the 1-based line number.
 """
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -26,10 +27,16 @@ DEFAULT_LEDGER = ROOT / "docs/metrics/review-findings.v1.jsonl"
 DEFAULT_SCHEMA = ROOT / ".agents/schemas/review-finding.v1.schema.json"
 
 
+_RFC3339 = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|z|[+-]\d{2}:\d{2})", re.ASCII
+)
+
+
 def _valid_timestamp(value: Any) -> bool:
-    if not isinstance(value, str):
+    """Strict RFC 3339 date-time: regex for the shape, fromisoformat for the calendar/clock values."""
+    if not isinstance(value, str) or not _RFC3339.fullmatch(value):
         return False
-    text = value[:-1] + "+00:00" if value.endswith("Z") else value
+    text = value[:-1] + "+00:00" if value[-1] in "Zz" else value
     try:
         parsed = datetime.fromisoformat(text)
     except ValueError:
@@ -38,18 +45,47 @@ def _valid_timestamp(value: Any) -> bool:
 
 
 def effective_findings(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Findings with outcome/status replaced by the latest decision (records in line order)."""
-    findings = {r["finding_ref"]: dict(r) for r in records if r["record_type"] == "finding"}
+    """Findings with their effective outcome applied (records in line order).
+
+    Effective outcome: the latest CONFIRMED decision if any; otherwise the latest
+    decision; otherwise the finding's own outcome. A finding written CONFIRMED counts
+    as confirmed. Once confirmed, only a later CONFIRMED decision changes it. A
+    PROPOSED decision arriving after a confirmed outcome does not change it and is
+    kept in the finding's `pending_proposals` list. Line order, not decided_at,
+    decides "latest".
+    """
+    findings = {r["finding_ref"]: dict(r, pending_proposals=[]) for r in records if r["record_type"] == "finding"}
     for record in records:
-        if record["record_type"] == "decision" and record["finding_ref"] in findings:
-            target = findings[record["finding_ref"]]
-            target["outcome"] = record["outcome"]
-            target["outcome_status"] = record["outcome_status"]
-            for key in ("deferred_issue", "duplicate_of"):
-                target.pop(key, None)
-                if key in record:
-                    target[key] = record[key]
+        if record["record_type"] != "decision" or record["finding_ref"] not in findings:
+            continue
+        target = findings[record["finding_ref"]]
+        if record["outcome_status"] != "CONFIRMED" and target["outcome_status"] == "CONFIRMED":
+            target["pending_proposals"].append(record)
+            continue
+        target["outcome"] = record["outcome"]
+        target["outcome_status"] = record["outcome_status"]
+        for key in ("deferred_issue", "duplicate_of"):
+            target.pop(key, None)  # clear links left by the replaced outcome
+            if key in record:
+                target[key] = record[key]
     return list(findings.values())
+
+
+def _duplicate_cycles(records: list[dict[str, Any]], lines: dict[str, int]) -> list[list[str]]:
+    """Cycles among the effective duplicate_of links (each finding has at most one)."""
+    links = {f["finding_ref"]: f["duplicate_of"] for f in effective_findings(records) if f["outcome"] == "DUPLICATE" and "duplicate_of" in f}
+    cycles: list[list[str]] = []
+    done: set[str] = set()
+    for start in links:
+        path: list[str] = []
+        node: str | None = start
+        while node in links and node not in done and node not in path:
+            path.append(node)
+            node = links[node]
+        if node in path:
+            cycles.append(path[path.index(node):])
+        done.update(path)
+    return cycles
 
 
 def read_ledger(path: Path, schema: dict[str, Any] | None = None) -> tuple[list[tuple[int, dict[str, Any]]], list[str]]:
@@ -77,7 +113,7 @@ def read_ledger(path: Path, schema: dict[str, Any] | None = None) -> tuple[list[
             where = ".".join(str(part) for part in error.path) or "<record>"
             errors.append(f"{label}:{number}: {where}: {error.message}")
         stamp_errors = [
-            f"{label}:{number}: {key}: {record[key]!r} is not an ISO-8601 date-time with a timezone offset"
+            f"{label}:{number}: {key}: {record[key]!r} is not an RFC 3339 date-time"
             for key in ("decided_at", "recorded_at")
             if key in record and not _valid_timestamp(record[key])
         ]
@@ -89,6 +125,9 @@ def read_ledger(path: Path, schema: dict[str, Any] | None = None) -> tuple[list[
                 errors.append(f"{label}:{number}: decision finding_ref {record['finding_ref']!r} does not match a finding on an earlier line")
                 continue
             target = record.get("duplicate_of")
+            if target is not None and target == record["finding_ref"]:
+                errors.append(f"{label}:{number}: duplicate_of {target!r} references the finding itself")
+                continue
             if target is not None and target not in seen_refs:
                 errors.append(f"{label}:{number}: duplicate_of {target!r} does not match an earlier finding_ref")
                 continue
@@ -98,11 +137,17 @@ def read_ledger(path: Path, schema: dict[str, Any] | None = None) -> tuple[list[
                 errors.append(f"{label}:{number}: duplicate finding_ref {ref!r} (first seen on line {seen_refs[ref]})")
                 continue
             target = record.get("duplicate_of")
+            if target is not None and target == ref:
+                errors.append(f"{label}:{number}: duplicate_of {target!r} references the finding itself")
+                continue
             if target is not None and target not in seen_refs:
                 errors.append(f"{label}:{number}: duplicate_of {target!r} does not match an earlier finding_ref")
                 continue
             seen_refs[ref] = number
         records.append((number, record))
+    for cycle in _duplicate_cycles([record for _, record in records], seen_refs):
+        where = ", ".join(f"line {seen_refs[ref]}" for ref in cycle)
+        errors.append(f"{label}: duplicate_of cycle among findings on {where}")
     return records, errors
 
 
