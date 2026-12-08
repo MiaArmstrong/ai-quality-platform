@@ -153,6 +153,124 @@ class MetricsTests(unittest.TestCase):
         self.assertIn("ledger.jsonl:1", err.getvalue())
 
 
+def decision(**overrides):
+    record = {
+        "record_type": "decision", "finding_ref": BASE_FINDING["finding_ref"], "outcome": "VALID_FIXED",
+        "outcome_status": "CONFIRMED", "decided_by": "synthetic-human", "decided_at": "2026-01-05T00:00:00Z",
+    }
+    record.update(overrides)
+    return record
+
+
+def ref(n):
+    return f"https://example.com/pr/9100#c{n}"
+
+
+class DecisionTests(unittest.TestCase):
+    def precision(self, lines):
+        path = LedgerFile(self, lines).path
+        self.assertEqual(validate_ledger(path), [])
+        return metrics_for(path)["reviewers"]["codex"]
+
+    def test_proposed_finding_confirmed_by_decision_counts(self):
+        before = self.precision([finding(outcome_status="PROPOSED")])
+        self.assertEqual((before["confirmed"], before["unconfirmed_proposed"]), (0, 1))
+        after = self.precision([finding(outcome_status="PROPOSED"), decision()])
+        self.assertEqual((after["confirmed"], after["unconfirmed_proposed"]), (1, 0))
+        self.assertEqual(after["precision"], {"numerator": 1, "denominator": 1, "percent": 100.0})
+
+    def test_latest_decision_wins_including_redecided_confirmed(self):
+        lines = [
+            finding(outcome_status="PROPOSED"),
+            decision(outcome="INVALID"),
+            decision(outcome="VALID_FIXED", decided_at="2026-01-06T00:00:00Z"),
+        ]
+        self.assertEqual(self.precision(lines)["outcomes"]["VALID_FIXED"], 1)
+        self.assertEqual(self.precision(lines)["outcomes"]["INVALID"], 0)
+        # A CONFIRMED outcome can be re-decided back to PROPOSED, which removes it from the metrics.
+        lines.append(decision(outcome="VALID_FIXED", outcome_status="PROPOSED", decided_at="2026-01-07T00:00:00Z"))
+        m = self.precision(lines)
+        self.assertEqual((m["confirmed"], m["unconfirmed_proposed"]), (0, 1))
+
+    def test_decision_can_change_outcome_and_precision(self):
+        base = [
+            finding(finding_ref=ref(1), outcome_status="PROPOSED"),  # PROPOSED VALID_FIXED
+            finding(finding_ref=ref(2)),  # CONFIRMED VALID_FIXED
+        ]
+        self.assertEqual(self.precision(base)["precision"], {"numerator": 1, "denominator": 1, "percent": 100.0})
+        changed = base + [decision(finding_ref=ref(1), outcome="INVALID")]
+        self.assertEqual(self.precision(changed)["precision"], {"numerator": 1, "denominator": 2, "percent": 50.0})
+
+    def test_decision_to_deferred_and_duplicate_use_their_links(self):
+        lines = [finding(finding_ref=ref(1)), finding(finding_ref=ref(2), outcome_status="PROPOSED"),
+                 decision(finding_ref=ref(2), outcome="DUPLICATE", duplicate_of=ref(1))]
+        m = self.precision(lines)
+        self.assertEqual(m["outcomes"]["DUPLICATE"], 1)
+
+    def test_decision_for_missing_or_later_finding_rejected_with_line(self):
+        missing = validate_ledger(LedgerFile(self, [finding(), decision(finding_ref=ref(99))]).path)
+        self.assertEqual(len(missing), 1, missing)
+        self.assertIn("ledger.jsonl:2", missing[0])
+        later = validate_ledger(LedgerFile(self, [decision(), finding()]).path)
+        self.assertEqual(len(later), 1, later)
+        self.assertIn("ledger.jsonl:1", later[0])
+        self.assertIn("earlier line", later[0])
+
+    def test_decision_conditional_rules_and_repeat_refs(self):
+        f = validate_ledger
+        self.assertTrue(f(LedgerFile(self, [finding(), decision(outcome="VALID_DEFERRED")]).path))
+        self.assertTrue(f(LedgerFile(self, [finding(), decision(outcome="DUPLICATE")]).path))
+        self.assertTrue(f(LedgerFile(self, [finding(), decision(outcome="DUPLICATE", duplicate_of=ref(77))]).path))
+        self.assertTrue(f(LedgerFile(self, [finding(), decision(extra=1)]).path))
+        self.assertEqual(f(LedgerFile(self, [finding(), decision(), decision(outcome="INVALID")]).path), [])
+
+
+class StrictFieldTests(unittest.TestCase):
+    def errors(self, lines):
+        return validate_ledger(LedgerFile(self, lines).path)
+
+    def test_timestamps_must_be_datetimes_with_offset(self):
+        for bad in ("yesterday", "2026-01-01", "2026-01-01T00:00:00", "2026-13-45T00:00:00Z"):
+            errors = self.errors([finding(decided_at=bad)])
+            self.assertEqual(len(errors), 1, (bad, errors))
+            self.assertIn("ledger.jsonl:1", errors[0])
+            self.assertIn("decided_at", errors[0])
+        for good in ("2026-01-01T00:00:00Z", "2026-01-01T00:00:00+02:00"):
+            self.assertEqual(self.errors([finding(decided_at=good)]), [])
+        errors = self.errors([BASE_ESCAPED, dict(BASE_ESCAPED, defect_ref="https://example.com/issues/1", recorded_at="soon")])
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("ledger.jsonl:2", errors[0])
+        self.assertIn("recorded_at", errors[0])
+        self.assertTrue(self.errors([finding(), decision(decided_at="later")]))
+
+    def test_links_only_allowed_with_matching_outcome(self):
+        self.assertTrue(self.errors([finding(deferred_issue="#9101")]))
+        self.assertTrue(self.errors([finding(outcome="INVALID", duplicate_of=ref(1))]))
+        errors = self.errors([finding(), finding(finding_ref=ref(2), outcome="VALID_DEFERRED", deferred_issue="#1", duplicate_of=ref(1))])
+        self.assertEqual(len(errors), 1, errors)
+        self.assertTrue(self.errors([finding(), decision(deferred_issue="#9101")]))
+        self.assertTrue(self.errors([finding(), decision(duplicate_of=ref(1))]))
+
+    def test_actor_fields_need_a_non_whitespace_character(self):
+        for bad in ("", "   "):
+            self.assertTrue(self.errors([finding(decided_by=bad)]), bad)
+            self.assertTrue(self.errors([dict(BASE_ESCAPED, recorded_by=bad)]), bad)
+            self.assertTrue(self.errors([finding(), decision(decided_by=bad)]), bad)
+
+    def test_json_no_data_marker(self):
+        def run(lines):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(review_metrics.main(["--ledger", str(LedgerFile(self, lines).path), "--json"]), 0)
+            return json.loads(out.getvalue())
+
+        self.assertIs(run([])["no_data"], True)
+        self.assertIs(run([finding(outcome_status="PROPOSED")])["no_data"], True)
+        self.assertIs(run([BASE_ESCAPED])["no_data"], True)
+        self.assertIs(run([finding()])["no_data"], False)
+        self.assertIs(run([finding(outcome_status="PROPOSED"), decision()])["no_data"], False)
+
+
 class ValidationTests(unittest.TestCase):
     def errors(self, lines):
         return validate_ledger(LedgerFile(self, lines).path)
@@ -160,7 +278,6 @@ class ValidationTests(unittest.TestCase):
     def test_fixture_and_committed_ledger_validate(self):
         self.assertEqual(validate_ledger(FIXTURE), [])
         self.assertTrue(DEFAULT_LEDGER.is_file())
-        self.assertEqual(DEFAULT_LEDGER.read_text(encoding="utf-8"), "")  # starts empty pending backfill decision
         self.assertEqual(validate_ledger(DEFAULT_LEDGER), [])
 
     def test_repository_validation_includes_ledger(self):

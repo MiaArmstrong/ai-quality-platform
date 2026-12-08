@@ -78,20 +78,29 @@ to produce a conclusion.
 
 Whether a reviewer's findings were real is recorded in an append-only ledger,
 `docs/metrics/review-findings.v1.jsonl` (one JSON record per line, schema
-`.agents/schemas/review-finding.v1.schema.json`). Two record kinds:
+`.agents/schemas/review-finding.v1.schema.json`). Three record kinds:
 
 - `finding`: PR number and head SHA, reviewer (`adversarial_verifier`, `codex`,
   `other` with optional `reviewer_detail`), model if known, review round, link to
   the finding, the reviewer's severity copied verbatim, an outcome
   (`VALID_FIXED`, `VALID_DEFERRED` with `deferred_issue`, `INVALID`, `DUPLICATE`
   with `duplicate_of`, `UNKNOWN`), `outcome_status`, and who decided it and when.
+- `decision`: appended later to set a finding's outcome (`finding_ref`, `outcome`,
+  `outcome_status`, `decided_by`, `decided_at`, optional `summary`, plus
+  `deferred_issue` / `duplicate_of` when the outcome requires them). The ledger is
+  strictly append-only: a PROPOSED finding becomes CONFIRMED by appending a
+  decision, never by editing the earlier line. The latest decision in line order
+  replaces the finding's own outcome and status, and metrics use that effective
+  value. A finding may also be written CONFIRMED directly when a human records it
+  in the first place. A decision's `finding_ref` must match a finding on an
+  earlier line; `finding_ref` is unique across `finding` records only.
 - `escaped_defect`: a defect found after merge, with `introduced_by_pr` (null when
   the introducing PR cannot be shown) and a short evidence string.
 
 Entries hold links and short distilled summaries only (no secrets, private
 content or personal data).
 
-Governance: an agent may `PROPOSE` an outcome; only a human-`CONFIRMED` outcome
+Governance: an agent may propose an outcome (`outcome_status` `PROPOSED`); only a human-`CONFIRMED` outcome
 counts toward metrics. An agent grading another agent of the same model family is
 the correlated judgment described in AGENTS.md section 5.
 
@@ -108,13 +117,21 @@ the correlated judgment described in AGENTS.md section 5.
   prints `no data`, never 0% or 100%. An empty ledger reports no data (exit 0).
 
 `tools/validate_contracts.py` validates the ledger in the CI "Validate contracts"
-step. It rejects invalid JSON lines, a missing or unknown outcome, a missing
+step. `deferred_issue` is allowed only with `VALID_DEFERRED` and `duplicate_of` only
+with `DUPLICATE`; `decided_by` / `recorded_by` need a non-blank character;
+`decided_at` / `recorded_at` are checked explicitly as ISO-8601 date-times with a
+timezone offset. `--json` output carries a top-level `no_data` flag (true when no
+confirmed finding exists). It rejects invalid JSON lines, a missing or unknown outcome, a missing
 `deferred_issue` or `duplicate_of`, and a repeated `finding_ref`, naming the line.
 
 Assumptions (conservative, owner may change): the same point raised again in a
 later round is its own `finding` record, marked `DUPLICATE` with `duplicate_of`
 pointing at the earlier `finding_ref` (which must appear on an earlier line);
 `finding_ref` is unique per finding; "total findings" includes unconfirmed ones.
+
+Because there is no backfill, a point that repeats a finding from before the
+ledger cannot be recorded as `DUPLICATE` (there is no earlier line to point at).
+Record it as its own finding and mention the earlier finding in its `summary`.
 
 Open decisions: the ledger starts empty (no backfill of earlier PRs until the
 owner decides); whether external review tools (for example CodeRabbit) share this

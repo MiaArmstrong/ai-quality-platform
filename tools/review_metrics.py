@@ -15,6 +15,9 @@ Metric definitions
 - Every percentage is printed with numerator/denominator. A zero denominator
   prints "no data", never 0% or 100%.
 - findings per review_round counts confirmed findings by round.
+- Outcome and status are the EFFECTIVE ones: the latest `decision` record for a
+  finding (line order) replaces the finding's own, so a PROPOSED finding counts
+  once a later decision CONFIRMS it. Decisions never edit earlier lines.
 - escaped defects are counted from escaped_defect records (not per reviewer).
 
 Exit codes: 0 report produced (including empty ledger), 1 ledger invalid.
@@ -32,7 +35,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from tools.review_ledger import DEFAULT_LEDGER, read_ledger  # noqa: E402
+from tools.review_ledger import DEFAULT_LEDGER, effective_findings, read_ledger  # noqa: E402
 
 OUTCOMES = ["VALID_FIXED", "VALID_DEFERRED", "INVALID", "DUPLICATE", "UNKNOWN"]
 
@@ -49,7 +52,7 @@ def format_ratio(value: dict[str, Any]) -> str:
 
 
 def compute_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
-    findings = [r for r in records if r["record_type"] == "finding"]
+    findings = effective_findings(records)
     escaped = [r for r in records if r["record_type"] == "escaped_defect"]
     reviewers: dict[str, dict[str, Any]] = {}
     for name in sorted({r["reviewer"] for r in findings}):
@@ -70,6 +73,7 @@ def compute_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
             "findings_per_round": {str(k): v for k, v in sorted(Counter(r["review_round"] for r in confirmed).items())},
         }
     return {
+        "no_data": not any(m["confirmed"] for m in reviewers.values()),
         "reviewers": reviewers,
         "escaped_defects": {
             "count": len(escaped),
@@ -82,6 +86,8 @@ def render_text(metrics: dict[str, Any]) -> str:
     lines: list[str] = []
     if not metrics["reviewers"]:
         lines.append("No review-finding data: the ledger has no finding records.")
+    elif metrics["no_data"]:
+        lines.append("No confirmed review-finding data: every finding is still unconfirmed (PROPOSED).")
     for name, m in metrics["reviewers"].items():
         lines.append(f"Reviewer: {name}")
         lines.append(f"  total findings recorded: {m['total_findings']} (confirmed {m['confirmed']}, unconfirmed/PROPOSED {m['unconfirmed_proposed']})")
