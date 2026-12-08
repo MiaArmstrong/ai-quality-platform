@@ -139,8 +139,10 @@ pointing at the earlier `finding_ref` (which must appear on an earlier line);
 `finding_ref` is unique per finding; "total findings" includes unconfirmed ones.
 
 Backfill (issue #45): the ledger was seeded with two complete review sets, all
-`PROPOSED` by `claude-orchestrator`. Nothing is `CONFIRMED`, so every metric reports
-`no data` until the owner confirms outcomes by appending `decision` records.
+`PROPOSED` by `claude-orchestrator`. The owner then confirmed every proposed outcome
+unchanged (including the #39 same-tier repair finding staying deferred to #41),
+through appended `CONFIRMED` `decision` records. A documentation-only finding (the
+PR description being out of date) counts toward precision like any other.
 
 - Included: all 16 Codex inline findings on PRs #36, #39 and #49 (outcomes proposed
   from thread state, replies, fixing commits and follow-up issues #38, #40, #41),
@@ -156,5 +158,5 @@ Backfill (issue #45): the ledger was seeded with two complete review sets, all
 - A point that repeats a finding from before the ledger can still be recorded as its
   own finding with the earlier one mentioned in its `summary`.
 
-Open decisions: confirmation of the backfilled outcomes (owner); whether external review tools (for example CodeRabbit) share this
+Open decisions: whether external review tools (for example CodeRabbit) share this
 schema. Recall measurement is tracked separately in #46.
