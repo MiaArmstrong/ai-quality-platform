@@ -138,10 +138,34 @@ later round is its own `finding` record, marked `DUPLICATE` with `duplicate_of`
 pointing at the earlier `finding_ref` (which must appear on an earlier line);
 `finding_ref` is unique per finding; "total findings" includes unconfirmed ones.
 
-Because there is no backfill, a point that repeats a finding from before the
-ledger cannot be recorded as `DUPLICATE` (there is no earlier line to point at).
-Record it as its own finding and mention the earlier finding in its `summary`.
+Backfill (issue #45): the ledger was seeded with two complete review sets, all
+`PROPOSED` by `claude-orchestrator`. The owner then confirmed every proposed outcome
+unchanged (including the #39 same-tier repair finding staying deferred to #41),
+through appended `CONFIRMED` `decision` records. A documentation-only finding (the
+PR description being out of date) counts toward precision like any other.
 
-Open decisions: the ledger starts empty (no backfill of earlier PRs until the
-owner decides); whether external review tools (for example CodeRabbit) share this
+- Included: all 16 Codex inline findings on PRs #36, #39 and #49 (outcomes proposed
+  from thread state, replies, fixing commits and follow-up issues #38, #40, #41),
+  and the 17 adversarial-verifier findings on PR #49, distilled in
+  `docs/metrics/verifier-reports/pr-49.md` (the original reports were never
+  published). `review_round` and `pr_head_sha` use the commit the Codex comment was
+  originally made on (`original_commit_id`), because GitHub's `commit_id` moves as
+  the PR grows.
+- Excluded: verifier findings on other PRs (never recorded publicly); #37 (FU-1 to
+  FU-9), which is only the deferred subset of the #36 verifier pass and would bias
+  verifier precision upward; escaped defects (no clear evidence of a merged PR
+  introducing a defect found after merge, so none were added).
+- Caveats: the two reviewers' precision figures cover different scopes (Codex
+  over #36, #39 and #49; the verifier over #49 only) and should not be compared
+  with each other. The verifier findings come from the orchestrator's unpublished
+  notes, which kept the defects raised. Side observations the verifier made that
+  were not defect claims, such as r1-f6's note that a `review_round` of 1.0 is
+  valid, were not recorded as separate findings. If any were actually claims, the
+  verifier's precision is overstated. Verifier r1-f1 and the Codex finding on the
+  same commit (no way to confirm a PROPOSED finding) were raised independently,
+  so they are recorded as separate findings, not as duplicates.
+- A point that repeats a finding from before the ledger can still be recorded as its
+  own finding with the earlier one mentioned in its `summary`.
+
+Open decisions: whether external review tools (for example CodeRabbit) share this
 schema. Recall measurement is tracked separately in #46.
