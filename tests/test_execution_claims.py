@@ -68,7 +68,7 @@ class ExecutionClaimTests(unittest.TestCase):
             *sorted((ROOT / "knowledge" / "mempalace").glob("*.md")),
         ]
         for path in files:
-            with self.subTest(path=path.name):
+            with self.subTest(path=path.relative_to(ROOT).as_posix()):
                 self.assertEqual([], _stale_hits(_read(path)))
 
     def test_stale_phrase_detector_detects(self) -> None:
