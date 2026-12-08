@@ -43,7 +43,13 @@ producing `automation_design` and `sources_of_record`, with no tools, outward
 actions, or repair. Requirements Analyst and Adversarial Verifier are also
 real-provider-demonstrated through the opt-in `qa-provider-demo`; QA Intake is a
 canonically validated deterministic step. Other roles remain mock-backed unless
-explicitly enabled, and no economy-tier role has completed a real-provider run.
+explicitly enabled. No accepted economy-tier evaluation result exists: a campaign
+authorization was issued and a real arm-B Intake Analyst (first-attempt,
+economy-tier) call did occur, but it ran outside the authorized scope, is
+recorded as `UNAUTHORIZED_SCOPE_EXECUTION` (see the recovery incident below),
+and is excluded from controlled-comparison and model-quality results. No
+economy-tier result is claimed. As of 2026-12-07 no real-execution
+authorization (campaign or recovery) is outstanding.
 
 The opt-in multi-role demo enforces configured request budgets before dispatch:
 32,000 estimated compiled input tokens and 4,096 output tokens per request.

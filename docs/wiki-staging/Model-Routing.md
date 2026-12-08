@@ -22,8 +22,10 @@ Task nodes may define a provider-neutral routing override. When present, its
 initial and escalation tiers are authoritative for runtime routing, semantic
 escalation availability, and telemetry. Role defaults remain the
 fallback. The offline `qa-three-tier-demo` design uses this mechanism
-for bounded Intake Analyst routing from `economy` to at most `standard`; no real
-economy-tier execution has been authorized or demonstrated yet.
+for bounded Intake Analyst routing from `economy` to at most `standard`. No
+economy-tier evaluation result is claimed: a real economy-tier call occurred
+outside its authorized scope and is excluded from results (see Provider
+Execution, which also records the current authorization state).
 
 ## Telemetry
 

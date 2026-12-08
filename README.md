@@ -174,8 +174,10 @@ versioned, evidence-bound `qa_intake/v2` contract for a controlled Intake
 Analyst economy-tier evaluation. A guarded runner now requires explicit human
 authorization, a persistent campaign database, `service_tier=default`, complete
 pricing and token budgets, and a derived ceiling within the configured spend
-authorization. Real execution requires the guards described above; no
-economy-tier result is claimed.
+authorization. `--run` and `--run-recovery` can dispatch only when their guards pass, and
+`--run-recovery` additionally requires a separate recovery execution
+authorization. No economy-tier result is claimed; the current authorization
+state is recorded in `docs/wiki-staging/Provider-Execution.md`.
 
 ## Adversarial verification
 
