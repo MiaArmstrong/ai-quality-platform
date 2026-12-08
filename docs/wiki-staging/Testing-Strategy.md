@@ -73,3 +73,75 @@ necessary evidence, not proof that the intended guarantees cannot be bypassed.
 Failures are classified as `PRODUCT`, `TEST`, `ORCHESTRATION`, `ENVIRONMENT`, or
 `UNKNOWN`. Insufficient evidence must not be converted into a product defect just
 to produce a conclusion.
+
+## Review-finding ledger and reviewer metrics
+
+Whether a reviewer's findings were real is recorded in an append-only ledger,
+`docs/metrics/review-findings.v1.jsonl` (one JSON record per line, schema
+`.agents/schemas/review-finding.v1.schema.json`). Three record kinds:
+
+- `finding`: PR number and head SHA, reviewer (`adversarial_verifier`, `codex`,
+  `other` with optional `reviewer_detail`), model if known, review round, link to
+  the finding, the reviewer's severity copied verbatim, an outcome
+  (`VALID_FIXED`, `VALID_DEFERRED` with `deferred_issue`, `INVALID`, `DUPLICATE`
+  with `duplicate_of`, `UNKNOWN`), `outcome_status`, and who decided it and when.
+- `decision`: appended later to set a finding's outcome (`finding_ref`, `outcome`,
+  `outcome_status`, `decided_by`, `decided_at`, optional `summary`, plus
+  `deferred_issue` / `duplicate_of` when the outcome requires them). The ledger is
+  strictly append-only: a PROPOSED finding becomes CONFIRMED by appending a
+  decision, never by editing the earlier line. A finding may also be written
+  CONFIRMED directly when a human records it in the first place. A decision's
+  `finding_ref` must match a finding on an earlier line; `finding_ref` is unique
+  across `finding` records only. `duplicate_of` may not point at the record itself,
+  and effective duplicate links may not form a cycle.
+
+  Effective outcome (what the metrics use): if the finding has a confirmed outcome
+  (written CONFIRMED, or set by a CONFIRMED decision), the latest CONFIRMED one
+  counts, and later PROPOSED decisions are pending only. Otherwise the latest
+  decision counts, or the finding's own outcome if there are no decisions. A
+  PROPOSED decision after a confirmed outcome is valid but does not change the
+  metrics; the report lists it as a pending proposal. Reason: agents propose, humans decide (AGENTS.md section
+  5); a proposal must never undo a human-confirmed judgment. "Latest" is decided by
+  line order in the file, not by `decided_at`.
+- `escaped_defect`: a defect found after merge, with `introduced_by_pr` (null when
+  the introducing PR cannot be shown) and a short evidence string.
+
+Entries hold links and short distilled summaries only (no secrets, private
+content or personal data).
+
+Governance: an agent may propose an outcome (`outcome_status` `PROPOSED`); only a human-`CONFIRMED` outcome
+counts toward metrics. An agent grading another agent of the same model family is
+the correlated judgment described in AGENTS.md section 5.
+
+`python tools/review_metrics.py [--ledger PATH] [--json]` prints, per reviewer:
+
+- Only `CONFIRMED` findings are counted; `PROPOSED` ones are listed separately as
+  unconfirmed.
+- precision = (`VALID_FIXED` + `VALID_DEFERRED`) / (`VALID_FIXED` +
+  `VALID_DEFERRED` + `INVALID`). `UNKNOWN` and `DUPLICATE` are excluded from the
+  denominator and reported separately; `UNKNOWN` is never valid or invalid.
+- duplicate share and unknown share are over confirmed findings; confirmed
+  findings are also counted per review round, and escaped defects are counted.
+- Every percentage is printed with numerator/denominator; a zero denominator
+  prints `no data`, never 0% or 100%. An empty ledger reports no data (exit 0).
+
+`tools/validate_contracts.py` validates the ledger in the CI "Validate contracts"
+step. `deferred_issue` is allowed only with `VALID_DEFERRED` and `duplicate_of` only
+with `DUPLICATE`; `decided_by` / `recorded_by` need a non-blank character;
+`decided_at` / `recorded_at` are checked explicitly as RFC 3339 date-times (uppercase `T`, seconds
+required, offset `Z`, `z` or `±HH:MM`; leap seconds are not accepted). `--json` output carries a top-level `no_data` flag (true when no
+confirmed finding exists). It rejects invalid JSON lines, a missing or unknown outcome, a missing
+`deferred_issue` or `duplicate_of`, and a repeated `finding_ref`, naming the line.
+
+Assumptions (conservative, owner may change): the same point raised again in a
+later round is its own `finding` record, marked `DUPLICATE` with `duplicate_of`
+pointing at the earlier `finding_ref` (which must appear on an earlier line);
+`finding_ref` is unique per finding; "total findings" includes unconfirmed ones.
+
+Because there is no backfill, a point that repeats a finding from before the
+ledger cannot be recorded as `DUPLICATE` (there is no earlier line to point at).
+Record it as its own finding and mention the earlier finding in its `summary`.
+
+Open decisions: the ledger starts empty (no backfill of earlier PRs until the
+owner decides); whether external review tools (for example CodeRabbit) share this
+schema. Recall measurement is tracked separately in #46.
