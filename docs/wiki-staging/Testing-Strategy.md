@@ -138,10 +138,23 @@ later round is its own `finding` record, marked `DUPLICATE` with `duplicate_of`
 pointing at the earlier `finding_ref` (which must appear on an earlier line);
 `finding_ref` is unique per finding; "total findings" includes unconfirmed ones.
 
-Because there is no backfill, a point that repeats a finding from before the
-ledger cannot be recorded as `DUPLICATE` (there is no earlier line to point at).
-Record it as its own finding and mention the earlier finding in its `summary`.
+Backfill (issue #45): the ledger was seeded with two complete review sets, all
+`PROPOSED` by `claude-orchestrator`. Nothing is `CONFIRMED`, so every metric reports
+`no data` until the owner confirms outcomes by appending `decision` records.
 
-Open decisions: the ledger starts empty (no backfill of earlier PRs until the
-owner decides); whether external review tools (for example CodeRabbit) share this
+- Included: all 16 Codex inline findings on PRs #36, #39 and #49 (outcomes proposed
+  from thread state, replies, fixing commits and follow-up issues #38, #40, #41),
+  and the 17 adversarial-verifier findings on PR #49, distilled in
+  `docs/metrics/verifier-reports/pr-49.md` (the original reports were never
+  published). `review_round` and `pr_head_sha` use the commit the Codex comment was
+  originally made on (`original_commit_id`), because GitHub's `commit_id` moves as
+  the PR grows.
+- Excluded: verifier findings on other PRs (never recorded publicly); #37 (FU-1 to
+  FU-9), which is only the deferred subset of the #36 verifier pass and would bias
+  verifier precision upward; escaped defects (no clear evidence of a merged PR
+  introducing a defect found after merge, so none were added).
+- A point that repeats a finding from before the ledger can still be recorded as its
+  own finding with the earlier one mentioned in its `summary`.
+
+Open decisions: confirmation of the backfilled outcomes (owner); whether external review tools (for example CodeRabbit) share this
 schema. Recall measurement is tracked separately in #46.
