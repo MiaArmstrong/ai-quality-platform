@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "review-finding/v1",
+  "title": "Review-finding ledger record (one JSON object per JSONL line)",
+  "type": "object",
+  "required": ["record_type"],
+  "properties": {"record_type": {"enum": ["finding", "escaped_defect"]}},
+  "allOf": [
+    {"if": {"properties": {"record_type": {"const": "finding"}}, "required": ["record_type"]}, "then": {"$ref": "#/$defs/finding"}},
+    {"if": {"properties": {"record_type": {"const": "escaped_defect"}}, "required": ["record_type"]}, "then": {"$ref": "#/$defs/escaped_defect"}}
+  ],
+  "$defs": {
+    "link": {"type": "string", "maxLength": 500, "pattern": "^https?://\\S+$"},
+    "ref": {"type": "string", "maxLength": 500, "pattern": "^(https?://\\S+|(?!/)(?!.*\\.\\.)[A-Za-z0-9_./#-]+)$"},
+    "issue_ref": {"type": "string", "maxLength": 500, "pattern": "^(https?://\\S+|#[0-9]+)$"},
+    "finding": {
+      "type": "object",
+      "required": ["record_type", "pr_number", "pr_head_sha", "reviewer", "review_round", "finding_ref", "reviewer_severity", "outcome", "outcome_status", "decided_by", "decided_at"],
+      "properties": {
+        "record_type": {"const": "finding"},
+        "pr_number": {"type": "integer", "minimum": 1},
+        "pr_head_sha": {"type": "string", "pattern": "^[0-9a-f]{7,40}$"},
+        "reviewer": {"enum": ["adversarial_verifier", "codex", "other"]},
+        "reviewer_detail": {"type": "string", "minLength": 1, "maxLength": 100},
+        "model": {"type": ["string", "null"], "maxLength": 100},
+        "review_round": {"type": "integer", "minimum": 1},
+        "finding_ref": {"$ref": "#/$defs/ref"},
+        "reviewer_severity": {"type": "string", "minLength": 1, "maxLength": 50},
+        "outcome": {"enum": ["VALID_FIXED", "VALID_DEFERRED", "INVALID", "DUPLICATE", "UNKNOWN"]},
+        "outcome_status": {"enum": ["PROPOSED", "CONFIRMED"]},
+        "deferred_issue": {"$ref": "#/$defs/issue_ref"},
+        "duplicate_of": {"$ref": "#/$defs/ref"},
+        "decided_by": {"type": "string", "minLength": 1, "maxLength": 100},
+        "decided_at": {"type": "string", "format": "date-time"},
+        "summary": {"type": "string", "maxLength": 280}
+      },
+      "allOf": [
+        {"if": {"properties": {"outcome": {"const": "VALID_DEFERRED"}}, "required": ["outcome"]}, "then": {"required": ["deferred_issue"]}},
+        {"if": {"properties": {"outcome": {"const": "DUPLICATE"}}, "required": ["outcome"]}, "then": {"required": ["duplicate_of"]}}
+      ],
+      "additionalProperties": false
+    },
+    "escaped_defect": {
+      "type": "object",
+      "required": ["record_type", "defect_ref", "introduced_by_pr", "evidence", "recorded_by", "recorded_at"],
+      "properties": {
+        "record_type": {"const": "escaped_defect"},
+        "defect_ref": {"$ref": "#/$defs/link"},
+        "introduced_by_pr": {"type": ["integer", "null"], "minimum": 1},
+        "evidence": {"type": "string", "minLength": 1, "maxLength": 500},
+        "recorded_by": {"type": "string", "minLength": 1, "maxLength": 100},
+        "recorded_at": {"type": "string", "format": "date-time"}
+      },
+      "additionalProperties": false
+    }
+  }
+}

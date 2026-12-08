@@ -12,6 +12,13 @@ from typing import Any
 import yaml
 from jsonschema import Draft202012Validator, FormatChecker
 
+_ROOT = Path(__file__).resolve().parents[1]
+# A script run puts tools/ (not the repo root) on sys.path.
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from tools.review_ledger import validate_ledger  # noqa: E402
+
 
 EXPECTED_VERDICTS = [
     "SUPPORTED",
@@ -386,7 +393,24 @@ def validate_repository(root: Path) -> list[str]:
         registry = load_yaml(registry_path)
     except (ContractError, yaml.YAMLError) as exc:
         return [f"registry: {exc}"]
-    return validate_registry_data(root, registry)
+    errors = validate_registry_data(root, registry)
+    errors.extend(_review_ledger_errors(root))
+    return errors
+
+
+def _review_ledger_errors(root: Path) -> list[str]:
+    schema_path = root / ".agents/schemas/review-finding.v1.schema.json"
+    ledger_path = root / "docs/metrics/review-findings.v1.jsonl"
+    if not schema_path.is_file():
+        return [f"review ledger: missing schema {schema_path.relative_to(root).as_posix()}"]
+    if not ledger_path.is_file():
+        return [f"review ledger: missing {ledger_path.relative_to(root).as_posix()}"]
+    try:
+        schema = load_json(schema_path)
+        Draft202012Validator.check_schema(schema)
+    except Exception as exc:  # noqa: BLE001 - report any schema problem as a contract error
+        return [f"review ledger schema: {exc}"]
+    return [f"review ledger: {error}" for error in validate_ledger(ledger_path, schema)]
 
 
 def main() -> int:

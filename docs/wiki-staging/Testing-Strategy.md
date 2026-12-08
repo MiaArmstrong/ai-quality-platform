@@ -73,3 +73,49 @@ necessary evidence, not proof that the intended guarantees cannot be bypassed.
 Failures are classified as `PRODUCT`, `TEST`, `ORCHESTRATION`, `ENVIRONMENT`, or
 `UNKNOWN`. Insufficient evidence must not be converted into a product defect just
 to produce a conclusion.
+
+## Review-finding ledger and reviewer metrics
+
+Whether a reviewer's findings were real is recorded in an append-only ledger,
+`docs/metrics/review-findings.v1.jsonl` (one JSON record per line, schema
+`.agents/schemas/review-finding.v1.schema.json`). Two record kinds:
+
+- `finding`: PR number and head SHA, reviewer (`adversarial_verifier`, `codex`,
+  `other` with optional `reviewer_detail`), model if known, review round, link to
+  the finding, the reviewer's severity copied verbatim, an outcome
+  (`VALID_FIXED`, `VALID_DEFERRED` with `deferred_issue`, `INVALID`, `DUPLICATE`
+  with `duplicate_of`, `UNKNOWN`), `outcome_status`, and who decided it and when.
+- `escaped_defect`: a defect found after merge, with `introduced_by_pr` (null when
+  the introducing PR cannot be shown) and a short evidence string.
+
+Entries hold links and short distilled summaries only (no secrets, private
+content or personal data).
+
+Governance: an agent may `PROPOSE` an outcome; only a human-`CONFIRMED` outcome
+counts toward metrics. An agent grading another agent of the same model family is
+the correlated judgment described in AGENTS.md section 5.
+
+`python tools/review_metrics.py [--ledger PATH] [--json]` prints, per reviewer:
+
+- Only `CONFIRMED` findings are counted; `PROPOSED` ones are listed separately as
+  unconfirmed.
+- precision = (`VALID_FIXED` + `VALID_DEFERRED`) / (`VALID_FIXED` +
+  `VALID_DEFERRED` + `INVALID`). `UNKNOWN` and `DUPLICATE` are excluded from the
+  denominator and reported separately; `UNKNOWN` is never valid or invalid.
+- duplicate share and unknown share are over confirmed findings; confirmed
+  findings are also counted per review round, and escaped defects are counted.
+- Every percentage is printed with numerator/denominator; a zero denominator
+  prints `no data`, never 0% or 100%. An empty ledger reports no data (exit 0).
+
+`tools/validate_contracts.py` validates the ledger in the CI "Validate contracts"
+step. It rejects invalid JSON lines, a missing or unknown outcome, a missing
+`deferred_issue` or `duplicate_of`, and a repeated `finding_ref`, naming the line.
+
+Assumptions (conservative, owner may change): the same point raised again in a
+later round is its own `finding` record, marked `DUPLICATE` with `duplicate_of`
+pointing at the earlier `finding_ref` (which must appear on an earlier line);
+`finding_ref` is unique per finding; "total findings" includes unconfirmed ones.
+
+Open decisions: the ledger starts empty (no backfill of earlier PRs until the
+owner decides); whether external review tools (for example CodeRabbit) share this
+schema. Recall measurement is tracked separately in #46.
