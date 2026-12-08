@@ -54,7 +54,10 @@ def effective_findings(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     kept in the finding's `pending_proposals` list. Line order, not decided_at,
     decides "latest".
     """
-    findings = {r["finding_ref"]: dict(r, pending_proposals=[]) for r in records if r["record_type"] == "finding"}
+    findings = {
+        r["finding_ref"]: dict(r, pending_proposals=[], _link_line=r.get("_line"))
+        for r in records if r["record_type"] == "finding"
+    }
     for record in records:
         if record["record_type"] != "decision" or record["finding_ref"] not in findings:
             continue
@@ -68,13 +71,22 @@ def effective_findings(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             target.pop(key, None)  # clear links left by the replaced outcome
             if key in record:
                 target[key] = record[key]
+                target["_link_line"] = record.get("_line")  # line that set the current link
     return list(findings.values())
 
 
-def _duplicate_cycles(records: list[dict[str, Any]], lines: dict[str, int]) -> list[list[str]]:
-    """Cycles among the effective duplicate_of links (each finding has at most one)."""
-    links = {f["finding_ref"]: f["duplicate_of"] for f in effective_findings(records) if f["outcome"] == "DUPLICATE" and "duplicate_of" in f}
-    cycles: list[list[str]] = []
+MAX_CYCLE_LINES_LISTED = 10
+
+
+def _duplicate_cycles(records: list[dict[str, Any]], lines: dict[str, int]) -> list[tuple[int, list[int]]]:
+    """Cycles among effective duplicate_of links, as (closing_line, sorted finding lines).
+
+    `records` carry a `_line` key. The closing line is the last line, in file order,
+    of the records whose links form the cycle (the finding or decision that set each link).
+    """
+    effective = {f["finding_ref"]: f for f in effective_findings(records)}
+    links = {ref: f["duplicate_of"] for ref, f in effective.items() if f["outcome"] == "DUPLICATE" and "duplicate_of" in f}
+    cycles: list[tuple[int, list[int]]] = []
     done: set[str] = set()
     for start in links:
         path: list[str] = []
@@ -83,7 +95,9 @@ def _duplicate_cycles(records: list[dict[str, Any]], lines: dict[str, int]) -> l
             path.append(node)
             node = links[node]
         if node in path:
-            cycles.append(path[path.index(node):])
+            cycle = path[path.index(node):]
+            closing = max(effective[ref]["_link_line"] for ref in cycle)
+            cycles.append((closing, sorted(lines[ref] for ref in cycle)))
         done.update(path)
     return cycles
 
@@ -145,9 +159,11 @@ def read_ledger(path: Path, schema: dict[str, Any] | None = None) -> tuple[list[
                 continue
             seen_refs[ref] = number
         records.append((number, record))
-    for cycle in _duplicate_cycles([record for _, record in records], seen_refs):
-        where = ", ".join(f"line {seen_refs[ref]}" for ref in cycle)
-        errors.append(f"{label}: duplicate_of cycle among findings on {where}")
+    with_lines = [dict(record, _line=number) for number, record in records]
+    for closing, cycle_lines in _duplicate_cycles(with_lines, seen_refs):
+        shown = ", ".join(f"line {n}" for n in cycle_lines[:MAX_CYCLE_LINES_LISTED])
+        total = f" ({len(cycle_lines)} in total)" if len(cycle_lines) > MAX_CYCLE_LINES_LISTED else ""
+        errors.append(f"{label}:{closing}: duplicate_of cycle among findings on {shown}{total}")
     return records, errors
 
 

@@ -215,6 +215,16 @@ class DecisionTests(unittest.TestCase):
         records = [r for _, r in read_ledger(LedgerFile(self, [finding(outcome_status="PROPOSED"), decision(outcome="INVALID", outcome_status="PROPOSED")]).path)[0]]
         self.assertEqual(effective_findings(records)[0]["outcome"], "INVALID")
 
+    def test_long_cycle_error_is_capped_and_points_at_closing_line(self):
+        n = 13
+        findings = [finding(finding_ref=ref(i)) for i in range(1, n + 1)]
+        decisions = [decision(finding_ref=ref(i), outcome="DUPLICATE", duplicate_of=ref(i % n + 1)) for i in range(1, n + 1)]
+        errors = validate_ledger(LedgerFile(self, findings + decisions).path)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertTrue(errors[0].startswith(f"ledger.jsonl:{2 * n}:"), errors[0])
+        self.assertIn("(13 in total)", errors[0])
+        self.assertEqual(errors[0].count("line "), 10)
+
     def test_line_order_not_decided_at_decides_latest(self):
         m = self.precision([
             finding(outcome_status="PROPOSED"),
@@ -252,9 +262,10 @@ class DecisionTests(unittest.TestCase):
         d12 = decision(finding_ref=ref(1), outcome="DUPLICATE", duplicate_of=ref(2))
         errors = validate_ledger(LedgerFile(self, [f1, f2, d21, d12]).path)
         self.assertEqual(len(errors), 1, errors)
+        self.assertTrue(errors[0].startswith("ledger.jsonl:4:"), errors[0])  # line 4 closes the cycle
         self.assertIn("cycle", errors[0])
-        self.assertIn("line 1", errors[0])
-        self.assertIn("line 2", errors[0])
+        self.assertIn("line 1, line 2", errors[0])
+        self.assertNotIn("in total", errors[0])
         # A chain (3 -> 2 -> 1) is not a cycle, and a cycle broken by a later decision is not effective.
         d32 = decision(finding_ref=ref(3), outcome="DUPLICATE", duplicate_of=ref(2))
         self.assertEqual(validate_ledger(LedgerFile(self, [f1, f2, f3, d21, d32]).path), [])
@@ -304,6 +315,9 @@ class StrictFieldTests(unittest.TestCase):
             "20260101T000000Z",  # basic format
             "2026-W01-1T00:00:00Z",  # week date
             "2026-01-01T00Z",  # hour only
+            "2026-01-01T00:00Z",  # no seconds
+            "2026-01-01t00:00:00Z",  # lowercase t
+            "2026-01-01T23:59:60Z",  # leap second
             "2026-01-01 00:00:00Z",  # space instead of T
             "2026-01-01T00:00:00+02:00:30",  # second-level offset
             "2026-01-01T00:00:00+0530",  # no colon

@@ -95,12 +95,12 @@ Whether a reviewer's findings were real is recorded in an append-only ledger,
   across `finding` records only. `duplicate_of` may not point at the record itself,
   and effective duplicate links may not form a cycle.
 
-  Effective outcome (what the metrics use): the latest CONFIRMED decision if there
-  is one; otherwise the latest decision; otherwise the finding's own outcome. A
-  finding written CONFIRMED counts as confirmed. Once confirmed, only a later
-  CONFIRMED decision can change the outcome. A PROPOSED decision appended after a
-  confirmed outcome is valid but does not change the metrics; the report lists it
-  as a pending proposal. Reason: agents propose, humans decide (AGENTS.md section
+  Effective outcome (what the metrics use): if the finding has a confirmed outcome
+  (written CONFIRMED, or set by a CONFIRMED decision), the latest CONFIRMED one
+  counts, and later PROPOSED decisions are pending only. Otherwise the latest
+  decision counts, or the finding's own outcome if there are no decisions. A
+  PROPOSED decision after a confirmed outcome is valid but does not change the
+  metrics; the report lists it as a pending proposal. Reason: agents propose, humans decide (AGENTS.md section
   5); a proposal must never undo a human-confirmed judgment. "Latest" is decided by
   line order in the file, not by `decided_at`.
 - `escaped_defect`: a defect found after merge, with `introduced_by_pr` (null when
@@ -128,8 +128,8 @@ the correlated judgment described in AGENTS.md section 5.
 `tools/validate_contracts.py` validates the ledger in the CI "Validate contracts"
 step. `deferred_issue` is allowed only with `VALID_DEFERRED` and `duplicate_of` only
 with `DUPLICATE`; `decided_by` / `recorded_by` need a non-blank character;
-`decided_at` / `recorded_at` are checked explicitly as RFC 3339 date-times (timezone
-required). `--json` output carries a top-level `no_data` flag (true when no
+`decided_at` / `recorded_at` are checked explicitly as RFC 3339 date-times (uppercase `T`, seconds
+required, offset `Z`, `z` or `±HH:MM`; leap seconds are not accepted). `--json` output carries a top-level `no_data` flag (true when no
 confirmed finding exists). It rejects invalid JSON lines, a missing or unknown outcome, a missing
 `deferred_issue` or `duplicate_of`, and a repeated `finding_ref`, naming the line.
 
