@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools" / "three_tier_evaluation.py"
 
 # Phrases that were true of an earlier milestone and are false of current behavior.
+# "currently offline-only" targets claims about the three-tier tool; reword this
+# entry if a genuinely offline feature ever needs that phrase.
 STALE_DOC_PHRASES = (
     "cannot start real provider execution",
     "real execution remains disabled",
@@ -61,11 +63,13 @@ class ExecutionClaimTests(unittest.TestCase):
     def test_docs_do_not_claim_real_execution_is_disabled(self) -> None:
         docs = sorted((ROOT / "docs" / "wiki-staging").glob("*.md"))
         self.assertGreater(len(docs), 0, "no wiki-staging docs found")
+        knowledge = sorted((ROOT / "knowledge" / "mempalace").glob("*.md"))
+        self.assertGreater(len(knowledge), 0, "no working-memory docs found")
         files = [
             ROOT / "README.md",
             ROOT / "orchestration" / "README.md",
             *docs,
-            *sorted((ROOT / "knowledge" / "mempalace").glob("*.md")),
+            *knowledge,
         ]
         for path in files:
             with self.subTest(path=path.relative_to(ROOT).as_posix()):
