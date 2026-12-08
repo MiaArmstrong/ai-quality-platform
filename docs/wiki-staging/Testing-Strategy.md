@@ -155,6 +155,15 @@ PR description being out of date) counts toward precision like any other.
   FU-9), which is only the deferred subset of the #36 verifier pass and would bias
   verifier precision upward; escaped defects (no clear evidence of a merged PR
   introducing a defect found after merge, so none were added).
+- Caveats: the two reviewers' precision figures cover different scopes (Codex
+  over #36, #39 and #49; the verifier over #49 only) and should not be compared
+  with each other. The verifier findings come from the orchestrator's unpublished
+  notes, which kept the defects raised. Side observations the verifier made that
+  were not defect claims, such as r1-f6's note that a `review_round` of 1.0 is
+  valid, were not recorded as separate findings. If any were actually claims, the
+  verifier's precision is overstated. Verifier r1-f1 and the Codex finding on the
+  same commit (no way to confirm a PROPOSED finding) were raised independently,
+  so they are recorded as separate findings, not as duplicates.
 - A point that repeats a finding from before the ledger can still be recorded as its
   own finding with the earlier one mentioned in its `summary`.
 
