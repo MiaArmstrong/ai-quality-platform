@@ -119,9 +119,35 @@ If the runtime issues a repair attempt that the fixed campaign attempt plan does
 
 Campaign run reports keep every authorized attempt (up to eight per run) with its token, latency, validation and repair fields, and `detail_truncated` is true whenever a projected list or text field was shortened. The forbidden-claim check scans every free-text field of the `qa-intake/v2` contract, not only descriptions.
 
+Retry after a crash before dispatch (issue #38). A `RESERVED` row is committed
+before the request is prepared and becomes `DISPATCHED` only just before the
+provider call, so a `RESERVED` row at restart means no request was sent. On
+restart the run's `RESERVED` rows are marked `ROLLED_BACK` and the run is
+retryable. The retry reserves the same attempt under a new key,
+`{run_key}:{role}:{attempt}:retry:{n}` (the first free `n`, found by exact
+existence probes), instead of colliding with the old key. The old row is kept
+as `ROLLED_BACK` audit history, is never counted toward any call, tier, run or
+spend cap, and the new row keeps the original `attempt` number so scope checks
+are unchanged. There is no retry limit because these retries are free; reports
+show the number of rolled-back reservations as `rolled_back_reservations`.
+`DISPATCHED` and `FINALIZED` rows still block automatic retry. An active
+(non-`ROLLED_BACK`) row for the same run, role and attempt refuses a second
+reservation. A recovery run never allocates a retry key: if its reservation key
+already exists it fails closed and needs manual review. The check, key
+allocation and insert, and the resume read and sweep, each run in one
+`BEGIN IMMEDIATE` transaction. The explicit assumption is that one process
+writes a campaign database at a time. `--run` and `--run-recovery` report an
+SQLite error as its class name plus a classification (`ENVIRONMENT` for a locked
+or busy database, otherwise `UNKNOWN`), never SQL text, values or paths (only
+the tool's own append-only and immutability trigger messages are shown), and
+warn that the database may hold an unresolved dispatched attempt: run
+`--preflight-only` before retrying. Other subcommands still show raw SQLite
+errors (issue #52).
+
 The first authorized campaign dispatch ended with a connection error after its
 Sol reservation was durably marked `DISPATCHED`. Provider receipt and cost are
-unknown, so automatic retry remains forbidden and observed cost remains null.
+unknown, so automatic retry of a `DISPATCHED` (or `FINALIZED`) attempt remains
+forbidden and observed cost remains null.
 Recovery support is deliberately additive: a separately authorized schema
 migration can add immutable human-reconciliation and replacement-link records
 without changing the original reservation. The only defined exception treats
