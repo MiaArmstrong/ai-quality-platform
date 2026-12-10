@@ -1549,29 +1549,35 @@ class CampaignCoordinator:
             raise CampaignBudgetExceeded("campaign run key conflicts with existing accounting identity")
         if existing["status"] == "COMPLETED" and existing["report_json"]:
             return "COMPLETED", json.loads(existing["report_json"])
-        reservations = self.connection.execute("SELECT reservation_key,status FROM call_reservations WHERE run_key=? AND status <> 'ROLLED_BACK'", (run_key,)).fetchall()
-        statuses = {row["status"] for row in reservations}
-        if "DISPATCHED" in statuses:
-            if recovery_authorization is None:
-                raise CampaignBudgetExceeded("campaign run has an unresolved dispatched attempt; automatic paid retry is forbidden")
-            self._validated_reconciliation(recovery_authorization)
-            if not any(row["reservation_key"] == recovery_authorization.original_reservation_key for row in reservations):
-                raise CampaignBudgetExceeded("recovery authorization belongs to a different campaign run")
-            links = self.connection.execute("SELECT replacement_reservation_key FROM campaign_replacement_links WHERE reconciliation_id=?", (recovery_authorization.reconciliation_id,)).fetchall()
-            if links:
-                replacement = self.connection.execute("SELECT status FROM call_reservations WHERE reservation_key=?", (links[0]["replacement_reservation_key"],)).fetchone()
-                if replacement is not None and replacement["status"] == "RESERVED" and execution_authorization is not None:
-                    self.require_active_execution_authorization(execution_authorization, now=now or datetime.now(timezone.utc))
-                    return "RECOVERY", None
-                if replacement is None or replacement["status"] != "FINALIZED":
-                    raise CampaignBudgetExceeded("linked replacement is not safely resumable")
-                raise CampaignBudgetExceeded("linked replacement finalized without a completed report; manual recovery is required")
-            return "RECOVERY", None
-        if "FINALIZED" in statuses:
-            raise CampaignBudgetExceeded("campaign run has finalized paid attempts but no completed sanitized report; manual recovery is required")
-        self.connection.execute("UPDATE call_reservations SET status='ROLLED_BACK' WHERE run_key=? AND status='RESERVED'", (run_key,))
-        self.connection.commit()
-        return "RETRYABLE", None
+        try:
+            # One writer at a time: the status read and the RESERVED sweep are a single atomic step.
+            self.connection.execute("BEGIN IMMEDIATE")
+            reservations = self.connection.execute("SELECT reservation_key,status FROM call_reservations WHERE run_key=? AND status <> 'ROLLED_BACK'", (run_key,)).fetchall()
+            statuses = {row["status"] for row in reservations}
+            if "DISPATCHED" in statuses:
+                if recovery_authorization is None:
+                    raise CampaignBudgetExceeded("campaign run has an unresolved dispatched attempt; automatic paid retry is forbidden")
+                self._validated_reconciliation(recovery_authorization)
+                if not any(row["reservation_key"] == recovery_authorization.original_reservation_key for row in reservations):
+                    raise CampaignBudgetExceeded("recovery authorization belongs to a different campaign run")
+                links = self.connection.execute("SELECT replacement_reservation_key FROM campaign_replacement_links WHERE reconciliation_id=?", (recovery_authorization.reconciliation_id,)).fetchall()
+                if links:
+                    replacement = self.connection.execute("SELECT status FROM call_reservations WHERE reservation_key=?", (links[0]["replacement_reservation_key"],)).fetchone()
+                    if replacement is not None and replacement["status"] == "RESERVED" and execution_authorization is not None:
+                        self.require_active_execution_authorization(execution_authorization, now=now or datetime.now(timezone.utc))
+                        return "RECOVERY", None
+                    if replacement is None or replacement["status"] != "FINALIZED":
+                        raise CampaignBudgetExceeded("linked replacement is not safely resumable")
+                    raise CampaignBudgetExceeded("linked replacement finalized without a completed report; manual recovery is required")
+                return "RECOVERY", None
+            if "FINALIZED" in statuses:
+                raise CampaignBudgetExceeded("campaign run has finalized paid attempts but no completed sanitized report; manual recovery is required")
+            self.connection.execute("UPDATE call_reservations SET status='ROLLED_BACK' WHERE run_key=? AND status='RESERVED'", (run_key,))
+            self.connection.commit()
+            return "RETRYABLE", None
+        finally:
+            if self.connection.in_transaction:
+                self.connection.rollback()
 
     def record_failure_snapshot(self, run_key: str, report: Mapping[str, Any]) -> None:
         """Store a failed run's sanitized evidence without completing the run.
@@ -1598,6 +1604,36 @@ class CampaignCoordinator:
         self.connection.commit()
 
     def reserve(self, *, run_key: str, role_id: str, tier: str, attempt: int, recovery_authorization: RecoveryAuthorization | None = None, execution_authorization: RecoveryExecutionAuthorization | None = None, now: datetime | None = None) -> str:
+        # Assumption (documented): one process writes a campaign database at a time. The guard, key
+        # allocation and INSERT below are nevertheless a single BEGIN IMMEDIATE transaction.
+        self.connection.execute("BEGIN IMMEDIATE")
+        try:
+            reservation_key = self._reserve_locked(run_key=run_key, role_id=role_id, tier=tier, attempt=attempt, recovery_authorization=recovery_authorization, execution_authorization=execution_authorization, now=now)
+            self.connection.commit()
+            return reservation_key
+        except BaseException:
+            if self.connection.in_transaction:
+                self.connection.rollback()
+            raise
+
+    def _next_reservation_key(self, run_key: str, role_id: str, attempt: int, *, recovery: bool) -> str:
+        """Deterministic key for a (run, role, attempt); retries after a ROLLED_BACK row get ':retry:{n}'.
+
+        Exact-existence probes only (never LIKE: '_' is a wildcard). A recovery run never retries: a
+        pre-existing key fails closed because recovery_scope_audit derives the repair key literally.
+        """
+        base = f"{run_key}:{role_id}:{attempt}"
+        taken = lambda key: self.connection.execute("SELECT 1 FROM call_reservations WHERE reservation_key=?", (key,)).fetchone() is not None
+        if not taken(base):
+            return base
+        if recovery:
+            raise CampaignBudgetExceeded("recovery reservation key already exists; retry under recovery authorization is not supported and needs manual review")
+        number = 1
+        while taken(f"{base}:retry:{number}"):
+            number += 1
+        return f"{base}:retry:{number}"
+
+    def _reserve_locked(self, *, run_key: str, role_id: str, tier: str, attempt: int, recovery_authorization: RecoveryAuthorization | None, execution_authorization: RecoveryExecutionAuthorization | None, now: datetime | None) -> str:
         run = self.connection.execute("SELECT * FROM campaign_runs WHERE run_key=?", (run_key,)).fetchone()
         if run is None:
             raise CampaignBudgetExceeded("campaign run is not registered")
@@ -1644,9 +1680,10 @@ class CampaignCoordinator:
             sequence = self.connection.execute("SELECT COUNT(*) FROM call_reservations WHERE reservation_key LIKE ?", (f"{recovery_authorization.original_reservation_key}:replacement:%",)).fetchone()[0] + 1
             reservation_key = f"{recovery_authorization.original_reservation_key}:replacement:{sequence}"
         else:
-            reservation_key = f"{run_key}:{role_id}:{attempt}"
+            if recovery is None and self.connection.execute(f"SELECT 1 FROM call_reservations WHERE run_key=? AND role_id=? AND attempt=? AND {active}", (run_key, role_id, attempt)).fetchone() is not None:
+                raise CampaignBudgetExceeded("attempt already reserved or dispatched")
+            reservation_key = self._next_reservation_key(run_key, role_id, attempt, recovery=recovery is not None)
         self.connection.execute("INSERT INTO call_reservations(reservation_key,run_key,role_id,tier,attempt,status,estimated_cost) VALUES(?,?,?,?,?,?,NULL)", (reservation_key, run_key, role_id, tier, attempt, "RESERVED"))
-        self.connection.commit()
         return reservation_key
 
     def link_replacement(self, authorization: RecoveryAuthorization, replacement_reservation_key: str) -> None:
@@ -1692,7 +1729,8 @@ class CampaignCoordinator:
 
     def counts(self) -> dict[str, Any]:
         rows = self.connection.execute("SELECT tier,COUNT(*) count FROM call_reservations WHERE status <> 'ROLLED_BACK' GROUP BY tier").fetchall()
-        return {"total": sum(row["count"] for row in rows), "by_tier": {row["tier"]: row["count"] for row in rows}}
+        rolled_back = self.connection.execute("SELECT COUNT(*) FROM call_reservations WHERE status = 'ROLLED_BACK'").fetchone()[0]
+        return {"total": sum(row["count"] for row in rows), "by_tier": {row["tier"]: row["count"] for row in rows}, "rolled_back_reservations": rolled_back}
 
     def cost_summary(self, authorized_spend: float | None) -> dict[str, Any]:
         active = self.connection.execute("SELECT status,estimated_cost FROM call_reservations WHERE status <> 'ROLLED_BACK'").fetchall()
@@ -2427,6 +2465,16 @@ def public_preflight(check: Mapping[str, Any]) -> dict[str, Any]:
     return {name: check[name] for name in PUBLIC_PREFLIGHT_FIELDS if name in check}
 
 
+def classified_database_error(exc: sqlite3.Error) -> str:
+    """Operator message for a campaign-database error: class name and classification, never SQL values or paths."""
+    text = str(exc).lower()
+    locked = isinstance(exc, sqlite3.OperationalError) and ("locked" in text or "busy" in text)
+    message = f"campaign database error: {exc.__class__.__name__}; classification {'ENVIRONMENT' if locked else 'UNKNOWN'}"
+    if isinstance(exc, sqlite3.IntegrityError) and len(text) <= 120 and any(marker in text for marker in ("append-only", "is immutable")):
+        message += f" ({exc.args[0]})"  # author-written trigger RAISE message; constraint errors can carry values, so they are not echoed
+    return message + "; the campaign database may contain an unresolved dispatched attempt; run --preflight-only before retrying"
+
+
 def public_campaign_result(result: Mapping[str, Any]) -> dict[str, Any]:
     return {"preflight": public_preflight(result["preflight"]), "runs": result["runs"], "completion_reason": result.get("completion_reason"), "campaign": result["campaign"]}
 
@@ -2466,6 +2514,8 @@ def main() -> int:
             result = run_authorized_recovery(campaign_db_path=args.campaign_db, environ=os.environ)
         except CampaignBudgetExceeded as exc:
             raise SystemExit(str(exc)) from None
+        except sqlite3.Error as exc:
+            raise SystemExit(classified_database_error(exc)) from None
         print(json.dumps({"recovery_result": result}, indent=2, sort_keys=True))
         return 0
     if args.recovery_binding_dry_run:
@@ -2571,6 +2621,8 @@ def main() -> int:
         result = run_authorized_campaign(campaign_db_path=args.campaign_db, environ=os.environ)
     except CampaignBudgetExceeded as exc:
         raise SystemExit(str(exc)) from None
+    except sqlite3.Error as exc:
+        raise SystemExit(classified_database_error(exc)) from None
     print(json.dumps({"campaign_result": public_campaign_result(result)}, indent=2, sort_keys=True))
     return 0
 
