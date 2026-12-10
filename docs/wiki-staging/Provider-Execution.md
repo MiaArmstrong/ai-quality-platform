@@ -138,9 +138,11 @@ allocation and insert, and the resume read and sweep, each run in one
 `BEGIN IMMEDIATE` transaction. The explicit assumption is that one process
 writes a campaign database at a time. `--run` and `--run-recovery` report an
 SQLite error as its class name plus a classification (`ENVIRONMENT` for a locked
-or busy database, otherwise `UNKNOWN`), never SQL text, values or paths, and
+or busy database, otherwise `UNKNOWN`), never SQL text, values or paths (only
+the tool's own append-only and immutability trigger messages are shown), and
 warn that the database may hold an unresolved dispatched attempt: run
-`--preflight-only` before retrying. Other subcommands still show raw SQLite errors.
+`--preflight-only` before retrying. Other subcommands still show raw SQLite
+errors (issue #52).
 
 The first authorized campaign dispatch ended with a connection error after its
 Sol reservation was durably marked `DISPATCHED`. Provider receipt and cost are

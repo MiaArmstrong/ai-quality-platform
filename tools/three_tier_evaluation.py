@@ -1549,9 +1549,10 @@ class CampaignCoordinator:
             raise CampaignBudgetExceeded("campaign run key conflicts with existing accounting identity")
         if existing["status"] == "COMPLETED" and existing["report_json"]:
             return "COMPLETED", json.loads(existing["report_json"])
+        # One writer at a time: the status read and the RESERVED sweep are a single atomic step.
+        # BEGIN stays outside the try so a refused BEGIN never rolls back a caller's transaction.
+        self.connection.execute("BEGIN IMMEDIATE")
         try:
-            # One writer at a time: the status read and the RESERVED sweep are a single atomic step.
-            self.connection.execute("BEGIN IMMEDIATE")
             reservations = self.connection.execute("SELECT reservation_key,status FROM call_reservations WHERE run_key=? AND status <> 'ROLLED_BACK'", (run_key,)).fetchall()
             statuses = {row["status"] for row in reservations}
             if "DISPATCHED" in statuses:
