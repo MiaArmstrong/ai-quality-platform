@@ -146,9 +146,9 @@ depends on the command: `--run` and `--run-recovery` warn that the database may
 hold an unresolved dispatched attempt and to run `--preflight-only` before
 retrying; the state-writing commands (the `--apply-*` migrations,
 `--record-gate-disposition`, `--revoke-recovery-authorization`,
-`--record-reconciliation`) note that the command makes no provider call and to
-run `--preflight-only` to inspect campaign state; the read-only and dry-run
-commands and `--preflight-only` itself add no note.
+`--record-reconciliation`, and `--gate-disposition-binding`, which does not modify an existing campaign database but creates one if the path is missing) note that the command makes no provider call and to
+run `--preflight-only` to inspect campaign state; the dry-run
+commands (which open an existing database read-only with `?mode=ro`; the recovery binding preview opens none) and `--preflight-only` itself add no note.
 
 The first authorized campaign dispatch ended with a connection error after its
 Sol reservation was durably marked `DISPATCHED`. Provider receipt and cost are

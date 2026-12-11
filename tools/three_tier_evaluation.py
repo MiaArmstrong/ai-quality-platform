@@ -2474,6 +2474,7 @@ DISPATCHING_MODES = frozenset({"run", "run_recovery"})
 STATE_WRITING_MODES = frozenset({
     "apply_recovery_migration", "apply_recovery_limits_migration", "apply_recovery_authorization_migration",
     "apply_gate_disposition_migration", "record_gate_disposition", "revoke_recovery_authorization", "record_reconciliation",
+    "gate_disposition_binding",  # does not modify an existing database, but CampaignCoordinator creates one when the path is missing
 })
 
 

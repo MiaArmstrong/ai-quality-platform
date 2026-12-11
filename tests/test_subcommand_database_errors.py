@@ -151,12 +151,69 @@ class SubcommandDatabaseErrorTests(unittest.TestCase):
         for mode, message in self.each_point(lambda: sqlite3.OperationalError("database is locked")):
             with self.subTest(mode=mode):
                 self.assertNotIn(HINT_DISPATCH, message)  # no subcommand other than --run/--run-recovery dispatches a provider call
-                if mode.startswith("apply_") or mode in {"record_gate_disposition", "revoke_recovery_authorization", "record_reconciliation"}:
+                if mode.startswith("apply_") or mode in {"record_gate_disposition", "revoke_recovery_authorization", "record_reconciliation", "gate_disposition_binding"}:
                     self.assertIn(HINT_STATE_WRITE, message)
                     self.assertIn("--preflight-only", message)
                 else:
                     self.assertNotIn("--preflight-only", message)
                     self.assertNotIn(HINT_STATE_WRITE, message)
+
+
+class RealSqliteThroughMainTests(unittest.TestCase):
+    """No mocks: real locked and corrupt database files driven through main() argv."""
+
+    def run_main(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(sys, "argv", ["three_tier_evaluation.py", *argv]), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as caught:
+                tool.main()
+        self.assertNotEqual(0, caught.exception.code)
+        message = str(caught.exception.code)
+        self.assertNotIn("Traceback", message + out.getvalue() + err.getvalue())
+        return message
+
+    def locked_database(self, directory):
+        path = Path(directory) / "locked-campaign.db"
+        setup = sqlite3.connect(path)
+        try:
+            setup.execute("CREATE TABLE t (x)")
+            setup.commit()
+        finally:
+            setup.close()
+        holder = sqlite3.connect(path, isolation_level=None)
+        holder.execute("BEGIN EXCLUSIVE")
+        return path, holder
+
+    def test_locked_database_for_an_apply_migration_and_a_dry_run(self):
+        approval = ["--migration-approval-reference", "ref", "--human-actor", "actor"]
+        cases = (
+            ("--apply-recovery-migration", approval, tool.STATE_WRITE_NOTE),
+            ("--recovery-migration-dry-run", [], None),
+        )
+        with tempfile.TemporaryDirectory(prefix=SECRET_PATH_MARKER) as directory:
+            path, holder = self.locked_database(directory)
+            try:
+                for flag, extra, note in cases:
+                    with self.subTest(flag=flag):
+                        message = self.run_main([flag, *extra, "--campaign-db", str(path)])
+                        self.assertIn("OperationalError; classification ENVIRONMENT", message)
+                        self.assertNotIn(SECRET_PATH_MARKER, message)
+                        self.assertNotIn("locked-campaign", message)
+                        if note:
+                            self.assertIn(note, message)
+                        else:
+                            self.assertNotIn("--preflight-only", message)
+            finally:
+                holder.close()
+
+    def test_corrupt_database_file_is_unknown(self):
+        with tempfile.TemporaryDirectory(prefix=SECRET_PATH_MARKER) as directory:
+            path = Path(directory) / "corrupt-campaign.db"
+            path.write_bytes(bytes(range(256)) * 64)
+            message = self.run_main(["--recovery-migration-dry-run", "--campaign-db", str(path)])
+        self.assertIn("DatabaseError; classification UNKNOWN", message)
+        self.assertNotIn(SECRET_PATH_MARKER, message)
+        self.assertNotIn("corrupt-campaign", message)
 
 
 if __name__ == "__main__":
