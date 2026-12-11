@@ -2466,21 +2466,38 @@ def public_preflight(check: Mapping[str, Any]) -> dict[str, Any]:
     return {name: check[name] for name in PUBLIC_PREFLIGHT_FIELDS if name in check}
 
 
-def classified_database_error(exc: sqlite3.Error) -> str:
+DISPATCH_NOTE = "the campaign database may contain an unresolved dispatched attempt; run --preflight-only before retrying"
+STATE_WRITE_NOTE = "this command makes no provider call; run --preflight-only to inspect campaign state before retrying"
+# Dispatching modes may leave an unresolved paid attempt; state-writing modes only need a state check; read-only modes and
+# --preflight-only itself get no note (a "run preflight" hint would be circular or misleading).
+DISPATCHING_MODES = frozenset({"run", "run_recovery"})
+STATE_WRITING_MODES = frozenset({
+    "apply_recovery_migration", "apply_recovery_limits_migration", "apply_recovery_authorization_migration",
+    "apply_gate_disposition_migration", "record_gate_disposition", "revoke_recovery_authorization", "record_reconciliation",
+})
+
+
+def classified_database_error(exc: sqlite3.Error, note: str | None = DISPATCH_NOTE) -> str:
     """Operator message for a campaign-database error: class name and classification, never SQL values or paths."""
     text = str(exc).lower()
     locked = isinstance(exc, sqlite3.OperationalError) and ("locked" in text or "busy" in text)
     message = f"campaign database error: {exc.__class__.__name__}; classification {'ENVIRONMENT' if locked else 'UNKNOWN'}"
     if isinstance(exc, sqlite3.IntegrityError) and len(text) <= 120 and any(marker in text for marker in ("append-only", "is immutable")):
         message += f" ({exc.args[0]})"  # author-written trigger RAISE message; constraint errors can carry values, so they are not echoed
-    return message + "; the campaign database may contain an unresolved dispatched attempt; run --preflight-only before retrying"
+    return message + (f"; {note}" if note else "")
+
+
+def database_error_note(args: argparse.Namespace) -> str | None:
+    if getattr(args, "run", False) or getattr(args, "run_recovery", False):
+        return DISPATCH_NOTE
+    return STATE_WRITE_NOTE if any(getattr(args, name, False) for name in STATE_WRITING_MODES) else None
 
 
 def public_campaign_result(result: Mapping[str, Any]) -> dict[str, Any]:
     return {"preflight": public_preflight(result["preflight"]), "runs": result["runs"], "completion_reason": result.get("completion_reason"), "campaign": result["campaign"]}
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--preflight-only", action="store_true")
@@ -2507,16 +2524,25 @@ def main() -> int:
     parser.add_argument("--revocation-reason")
     parser.add_argument("--revocation-timestamp")
     parser.add_argument("--campaign-run-key")
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> int:
+    args = build_parser().parse_args()
+    try:
+        return run_mode(args)
+    except CampaignBudgetExceeded as exc:
+        raise SystemExit(str(exc)) from None
+    except sqlite3.Error as exc:
+        raise SystemExit(classified_database_error(exc, database_error_note(args))) from None
+
+
+def run_mode(args: argparse.Namespace) -> int:
+    """Dispatch one subcommand; main() reports CampaignBudgetExceeded and sqlite3.Error uniformly for every mode."""
     if args.run_recovery:
         if args.campaign_db is None:
             raise SystemExit("recovery-only execution requires --campaign-db")
-        try:
-            result = run_authorized_recovery(campaign_db_path=args.campaign_db, environ=os.environ)
-        except CampaignBudgetExceeded as exc:
-            raise SystemExit(str(exc)) from None
-        except sqlite3.Error as exc:
-            raise SystemExit(classified_database_error(exc)) from None
+        result = run_authorized_recovery(campaign_db_path=args.campaign_db, environ=os.environ)
         print(json.dumps({"recovery_result": result}, indent=2, sort_keys=True))
         return 0
     if args.recovery_binding_dry_run:
@@ -2617,13 +2643,8 @@ def main() -> int:
     print(json.dumps({"preflight": public_preflight(check), "plan": paired_plan(SEED)}, indent=2, sort_keys=True))
     if args.preflight_only:
         return 0
-    try:
-        require_campaign_execution(check)
-        result = run_authorized_campaign(campaign_db_path=args.campaign_db, environ=os.environ)
-    except CampaignBudgetExceeded as exc:
-        raise SystemExit(str(exc)) from None
-    except sqlite3.Error as exc:
-        raise SystemExit(classified_database_error(exc)) from None
+    require_campaign_execution(check)
+    result = run_authorized_campaign(campaign_db_path=args.campaign_db, environ=os.environ)
     print(json.dumps({"campaign_result": public_campaign_result(result)}, indent=2, sort_keys=True))
     return 0
 

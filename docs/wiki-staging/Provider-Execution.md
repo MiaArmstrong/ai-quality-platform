@@ -136,13 +136,19 @@ reservation. A recovery run never allocates a retry key: if its reservation key
 already exists it fails closed and needs manual review. The check, key
 allocation and insert, and the resume read and sweep, each run in one
 `BEGIN IMMEDIATE` transaction. The explicit assumption is that one process
-writes a campaign database at a time. `--run` and `--run-recovery` report an
+writes a campaign database at a time. Every subcommand reports an
 SQLite error as its class name plus a classification (`ENVIRONMENT` for a locked
 or busy database, otherwise `UNKNOWN`), never SQL text, values or paths (only
-the tool's own append-only and immutability trigger messages are shown), and
-warn that the database may hold an unresolved dispatched attempt: run
-`--preflight-only` before retrying. Other subcommands still show raw SQLite
-errors (issue #52).
+the tool's own append-only and immutability trigger messages are shown), exits
+non-zero, and prints no traceback. A `CampaignBudgetExceeded` refusal in any
+subcommand is printed as its own message, as on `--run`. The closing note
+depends on the command: `--run` and `--run-recovery` warn that the database may
+hold an unresolved dispatched attempt and to run `--preflight-only` before
+retrying; the state-writing commands (the `--apply-*` migrations,
+`--record-gate-disposition`, `--revoke-recovery-authorization`,
+`--record-reconciliation`) note that the command makes no provider call and to
+run `--preflight-only` to inspect campaign state; the read-only and dry-run
+commands and `--preflight-only` itself add no note.
 
 The first authorized campaign dispatch ended with a connection error after its
 Sol reservation was durably marked `DISPATCHED`. Provider receipt and cost are
