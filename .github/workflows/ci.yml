@@ -17,7 +17,7 @@ jobs:
       # Single source of truth for the test-count floor (executed tests,
       # excluding skips and expected failures). When tests are added, raise it
       # to the "executed=" value in the "Offline tests" TEST SUMMARY line.
-      MIN_TESTS: "432"
+      MIN_TESTS: "447"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

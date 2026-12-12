@@ -216,6 +216,14 @@ divide-by-zero are recorded as critical omissions, and the bound `qa_signoff`
 gate remains pending. This evidence supports human-directed rework rather than
 automatic approval.
 
+> Note on the coverage figure (issue #40): the zero retention above was computed
+> under the original exact-label method (`test_area` had to equal the hidden
+> scenario ID), so it may be a false negative. It cannot be re-scored
+> authoritatively: the stored report drops `evidence_refs` and the per-run runtime
+> store was deleted after the run. The rework conclusion rests on the Verifier's
+> `INSUFFICIENT_EVIDENCE` verdict, not on the coverage number. Later evaluations
+> carry `coverage_method`; see Testing Strategy.
+
 The subsequently finalized arm-B intake reservation remains historical incident
 evidence. Reporting must label it `UNAUTHORIZED_SCOPE_EXECUTION`, include its
 exposure and observed cost in reliability and campaign accounting, and exclude

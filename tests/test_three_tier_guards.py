@@ -1972,6 +1972,9 @@ class ReportBoundsTests(unittest.TestCase):
                     item["scope_status"] = "CURRENT"
                     item["evidence_refs"] = [ref(inputs, "work_item", "/requirements/0")]
                     intake["test_plan"].append(item)
+                # The gold-covering item carries a secret-shaped id and area: it wins the coverage match, so it lands in coverage_matches.
+                intake["test_plan"][0]["test_id"] = f"win-{secret}"
+                intake["test_plan"][0]["test_area"] = f"area-{secret}"
                 return ExecutionResult(result.outcome, result.reason_code, {**result.artifacts, "qa_intake": intake}, result.telemetry)
 
         with tempfile.TemporaryDirectory() as directory:
@@ -1995,6 +1998,11 @@ class ReportBoundsTests(unittest.TestCase):
         self.assertLessEqual(len(evaluation["unsupported_claims"]), tool.EVALUATION_LIST_CAP)
         self.assertTrue(evaluation["evaluation_detail_truncated"])
         self.assertTrue(big[0]["result"]["detail_truncated"])
+        self.assertEqual("evidence-assertion-one-to-one/v2", evaluation["coverage_method"])
+        winner = evaluation["coverage_matches"]["rounding-conflict"]
+        self.assertEqual(0, winner["item_index"])
+        self.assertEqual("win-[REDACTED]", winner["test_id"])
+        self.assertEqual("area-[REDACTED]", winner["test_area"])
 
 
 class EightCallNaturalRunProvider(CampaignOfflineProvider):

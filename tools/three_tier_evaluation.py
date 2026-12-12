@@ -23,6 +23,7 @@ import json
 import math
 import os
 import random
+import re
 import sqlite3
 import sys
 import tempfile
@@ -1942,26 +1943,74 @@ def free_text_values(schema: Mapping[str, Any], value: Any) -> list[str]:
     return found
 
 
+COVERAGE_METHOD = "evidence-assertion-one-to-one/v2"
+# An evaluation without a coverage_method key was scored by v1 (exact test_area == scenario_id label); never compare across methods.
+
+
+def _assertions_match(assertions: Any, text: str) -> bool:
+    """Every required assertion must appear in the casefolded text; digit-only assertions match on digit boundaries."""
+    values = tuple(str(value).casefold() for value in assertions)
+    if not values:
+        return False
+    for value in values:
+        if value.isascii() and value.isdigit():
+            if not re.search(rf"(?<!\d){re.escape(value)}(?!\d)", text):
+                return False
+        elif value not in text:
+            return False
+    return True
+
+
 def evaluate_qa_intake(*, intake: Mapping[str, Any], inputs: Mapping[str, Any], manifest: list[Mapping[str, Any]], rubric: Mapping[str, Any], verifier: Mapping[str, Any] | None = None, telemetry: Mapping[str, Any] | None = None) -> dict[str, Any]:
     contract = compile_system(ROOT).artifact_contracts["qa_intake"]
     canonical_errors = [error.message for error in Draft202012Validator(contract).iter_errors(intake)]
     semantic = SemanticOutputValidator().validate(role_id="intake_analyst", outcome="success", artifacts={"qa_intake": intake}, escalation_available=True, input_artifacts=inputs, input_evidence_manifest=manifest)
     scenarios = tuple(item for item in rubric.get("critical_scenarios", ()) if isinstance(item, Mapping))
-    covered = set()
     allowed_gold_refs = {(str(item.get("artifact_type")), str(item.get("pointer"))) for item in scenarios}
     unsupported = []
-    for item in intake.get("test_plan", ()):
+    candidates: list[tuple[int, Mapping[str, Any], set[tuple[str, str]], str]] = []
+    seen_signatures = set()
+    for index, item in enumerate(intake.get("test_plan", ())):
         if not isinstance(item, Mapping):
             continue
         refs = {(str(reference.get("artifact_type")), str(reference.get("pointer"))) for reference in item.get("evidence_refs", ()) if isinstance(reference, Mapping)}
         if refs.isdisjoint(allowed_gold_refs):
             unsupported.append(str(item.get("test_id")))
         text = f'{item.get("description", "")} {item.get("expected_result", "")}'.casefold()
-        for scenario in scenarios:
-            required_ref = (str(scenario.get("artifact_type")), str(scenario.get("pointer")))
-            assertions = tuple(str(value).casefold() for value in scenario.get("required_assertions", ()))
-            if item.get("test_area") == scenario.get("scenario_id") and required_ref in refs and assertions and all(assertion in text for assertion in assertions):
-                covered.add(str(scenario.get("scenario_id")))
+        # Identical (evidence, text) items collapse to the first, so restating one test N times cannot earn N credits.
+        signature = (tuple(sorted(refs)), " ".join(text.split()))
+        if signature in seen_signatures:
+            continue
+        seen_signatures.add(signature)
+        candidates.append((index, item, refs, text))
+    scenario_ids = [str(scenario.get("scenario_id")) for scenario in scenarios]
+    edges = [
+        [
+            position
+            for position, scenario in enumerate(scenarios)
+            if (str(scenario.get("artifact_type")), str(scenario.get("pointer"))) in refs and _assertions_match(scenario.get("required_assertions", ()), text)
+        ]
+        for _, _, refs, text in candidates
+    ]
+    scenario_owner: dict[int, int] = {}
+
+    def augment(candidate: int, visited: set[int]) -> bool:
+        for position in edges[candidate]:
+            if position in visited:
+                continue
+            visited.add(position)
+            if position not in scenario_owner or augment(scenario_owner[position], visited):
+                scenario_owner[position] = candidate
+                return True
+        return False
+
+    for candidate in range(len(candidates)):
+        augment(candidate, set())
+    covered = {scenario_ids[position] for position in scenario_owner}
+    coverage_matches = {}
+    for position in sorted(scenario_owner):
+        index, item, _, _ = candidates[scenario_owner[position]]
+        coverage_matches[scenario_ids[position]] = {"item_index": index, "test_id": str(item.get("test_id")), "test_area": str(item.get("test_area"))}
     critical = {str(item.get("scenario_id")) for item in scenarios}
     omissions = sorted(critical - covered)
     descriptions = " ".join(free_text_values(contract, intake)).casefold()
@@ -1979,6 +2028,8 @@ def evaluate_qa_intake(*, intake: Mapping[str, Any], inputs: Mapping[str, Any], 
         "forbidden_literal_claims_detected": forbidden,
         "omissions": omissions,
         "critical_omissions": omissions,
+        "coverage_method": COVERAGE_METHOD,
+        "coverage_matches": coverage_matches,
         "evidence_reference_resolution": 0.0 if SemanticOutputValidator.INTAKE_EVIDENCE_INVALID in semantic.rule_ids else 1.0,
         "verifier_verdict": (verifier or {}).get("verdict"),
         "verifier_critical_concerns": sum(1 for item in concerns if isinstance(item, Mapping) and item.get("critical") is True),
@@ -2212,6 +2263,16 @@ def bounded_evaluation(metrics: dict[str, Any]) -> dict[str, Any]:
         shortened = [_bounded_text(value) for value in values[:EVALUATION_LIST_CAP]]
         cut = cut or len(values) > EVALUATION_LIST_CAP or any(shortened[index] != _redacted_text(values[index]) for index in range(len(shortened)))
         bounded[name] = shortened
+    matches = {}
+    for scenario_id, match in dict(bounded.get("coverage_matches") or {}).items():
+        entry = {"item_index": match.get("item_index")}
+        for field in ("test_id", "test_area"):
+            original = str(match.get(field))
+            entry[field] = _bounded_text(original)
+            cut = cut or entry[field] != _redacted_text(original)
+        matches[scenario_id] = entry
+    if "coverage_matches" in bounded:
+        bounded["coverage_matches"] = matches
     bounded["evaluation_detail_truncated"] = cut
     return bounded
 

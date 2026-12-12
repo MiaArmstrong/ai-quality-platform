@@ -22,6 +22,55 @@ meaningful benchmark. Real provider evaluation runs only behind the guards
 described on the Provider Execution page, which records its execution and
 recovery history; no controlled-comparison result is claimed.
 
+### Critical-coverage scoring (`coverage_method` v2)
+
+`evaluate_qa_intake` scores critical coverage against the hidden gold rubric
+(independent of provider output). A gold scenario is covered when a test-plan
+item cites the scenario's `(artifact_type, pointer)` evidence reference **and**
+its casefolded `description + " " + expected_result` contains every required
+assertion. The free-form `test_area` label is not used (issue #40: it is not
+constrained by the contract, so exact-label matching penalised correct plans
+for wording alone).
+
+- Alphabetic assertions match as casefolded substrings. Digit-only assertions
+  match on digit boundaries (`(?<!\d)1(?!\d)`), so `1` does not match `100`.
+  Residual: prose such as "1 through 100" still credits `page-size-min`, and
+  digit runs adjacent to letters, signs or decimal points still match (`1`
+  matches `-1`, `1.5`, `page1`, `v1.0`, `1e5`; `0` matches `0x10`). Assertions
+  mixing digits with other characters (`1.5`, `-1`) are plain substrings, so
+  `1.5` matches `11.5`.
+- Items with identical normalised evidence refs and whitespace-collapsed text
+  collapse to the first before matching. The collapse is exact-match only:
+  items differing by even one token are not collapsed, and there is no
+  refs-per-item cap (owner decision).
+- Scoring is a deterministic maximum bipartite matching (Kuhn's augmenting
+  paths; items by index, scenarios in rubric order): one item credits at most
+  one scenario, and covered scenarios are the matched ones. A single
+  parameterised test that spans several scenarios therefore under-counts (for
+  example one `1, 100, INVALID_PAGE_SIZE` item credits one of three).
+- Each evaluation records `coverage_matches` (scenario to `item_index`,
+  `test_id`, `test_area`) for audit; it is not scored, and the model-derived
+  fields are bounded and redacted like the other evaluation lists.
+
+What this measures: a separate item cites the gold evidence and restates the
+assertion. It does not prove the test is a good test. Many assertions appear
+verbatim in provider-visible inputs, and padding or restating text can satisfy
+them; negation is not detected ("does not return DIVIDE_BY_ZERO" still
+matches). The adversarial Verifier, not this metric, is the quality check.
+Provider-visible identifiers can also equal gold IDs (for example the
+requirement ids `divide-zero` and `json-export`), so blinding of gold IDs is
+partial; the score never depends on them.
+
+Rejected alternatives: (2) normalised or alias matching of `test_area` (ongoing
+maintenance); (3) giving both arms an area-ID vocabulary (weakens blinding);
+(4) human or LLM-judge adjudication (cost, and a judge enters the evidence
+chain; human spot audit remains optional via `coverage_matches`).
+
+`coverage_method` is mandatory on every evaluation (`evidence-assertion-one-to-one/v2`).
+An evaluation without the key was scored by v1 (exact `test_area == scenario_id`
+plus evidence and assertions). A resumed campaign can contain both; never
+compare coverage numbers across methods.
+
 ## Continuous integration
 
 The `offline-validation` job (`.github/workflows/ci.yml`) runs on pull requests

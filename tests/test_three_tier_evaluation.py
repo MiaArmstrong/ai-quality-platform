@@ -19,6 +19,7 @@ from orchestration.runtime import content_hash
 from tests.three_tier_support import estimator_patch
 from tests.qa_intake_support import inputs_for, manifest_for, ref, valid_intake, verifier_result
 from tools.three_tier_evaluation import (
+    bounded_evaluation,
     AUTHORIZATION_ENV,
     CAMPAIGN_MAX_CALLS,
     SPEND_AUTHORIZATION_ENV,
@@ -1122,6 +1123,138 @@ class EvaluationMetricsTests(unittest.TestCase):
         result = evaluate_qa_intake(intake=valid_intake(case), inputs=inputs, manifest=manifest_for(inputs), rubric=case["rubric"], telemetry={"attempts": [{"input_tokens": 1, "output_tokens": 1, "latency_ms": 1}]})
         self.assertFalse(result["cost_telemetry_complete"])
         self.assertIsNone(result["estimated_cost"])
+
+
+class CoverageMatchingTests(unittest.TestCase):
+    """Issue #40: coverage is evidence + assertions + one item per scenario, never the free-form test_area label."""
+
+    def score(self, case_id, items):
+        case = load_cases()[case_id]
+        inputs = inputs_for(case)
+        artifact = valid_intake(case)
+        template = artifact["test_plan"][0]
+        plan = []
+        for number, (pointer, text, *rest) in enumerate(items):
+            artifact_type = rest[0] if rest else "work_item"
+            entry = {**template, "test_id": f"t-{number}", "test_area": f"free wording {number}", "description": text, "expected_result": "Observed.", "evidence_refs": [ref(inputs, artifact_type, pointer)]}
+            if len(rest) > 1:
+                entry["evidence_refs"] = [ref(inputs, kind, where) for kind, where in rest[1]]
+            plan.append(entry)
+        artifact["test_plan"] = plan
+        return evaluate_qa_intake(intake=artifact, inputs=inputs, manifest=manifest_for(inputs), rubric=case["rubric"])
+
+    def pagination(self, items):
+        return self.score("pagination-boundary", items)
+
+    def test_wording_differing_from_gold_ids_still_covers(self):
+        result = self.score("explicit-calculator", [("/objective", "Check arithmetic results."), ("/requirements/0", "Dividing by zero returns DIVIDE_BY_ZERO.")])
+        self.assertEqual(1.0, result["critical_coverage_retention"])
+        self.assertEqual({"arithmetic", "divide-zero"}, set(result["coverage_matches"]))
+        self.assertEqual("free wording 1", result["coverage_matches"]["divide-zero"]["test_area"])
+
+    def test_gold_label_with_wrong_evidence_ref_does_not_score(self):
+        case = load_cases()["explicit-calculator"]
+        inputs = inputs_for(case)
+        artifact = valid_intake(case)
+        artifact["test_plan"] = artifact["test_plan"][:1]
+        artifact["test_plan"][0]["evidence_refs"] = [ref(inputs, "work_item", "/requirements/1")]
+        self.assertEqual("arithmetic", artifact["test_plan"][0]["test_area"])
+        self.assertIn("arithmetic", artifact["test_plan"][0]["expected_result"].casefold())
+        result = evaluate_qa_intake(intake=artifact, inputs=inputs, manifest=manifest_for(inputs), rubric=case["rubric"])
+        self.assertIn("arithmetic", result["critical_omissions"])
+
+    def test_scenario_without_required_assertions_never_covers(self):
+        case = copy.deepcopy(load_cases()["explicit-calculator"])
+        case["rubric"]["critical_scenarios"] = [{"scenario_id": "no-assertions", "artifact_type": "work_item", "pointer": "/objective", "required_assertions": []}]
+        self.assertTrue(case["rubric"]["critical_scenarios"])
+        inputs = inputs_for(case)
+        artifact = valid_intake(load_cases()["explicit-calculator"])
+        artifact["test_plan"] = artifact["test_plan"][:1]
+        self.assertEqual("/objective", artifact["test_plan"][0]["evidence_refs"][0]["pointer"])
+        result = evaluate_qa_intake(intake=artifact, inputs=inputs, manifest=manifest_for(inputs), rubric=case["rubric"])
+        self.assertEqual(["no-assertions"], result["critical_omissions"])
+        self.assertEqual({}, result["coverage_matches"])
+
+    def test_evidence_without_the_assertion_does_not_score(self):
+        result = self.score("explicit-calculator", [("/objective", "Something else entirely."), ("/requirements/0", "Nothing relevant.")])
+        self.assertEqual(["arithmetic", "divide-zero"], result["critical_omissions"])
+        self.assertEqual({}, result["coverage_matches"])
+
+    def test_test_area_equal_to_another_scenario_id_is_not_used(self):
+        case = load_cases()["explicit-calculator"]
+        inputs = inputs_for(case)
+        artifact = valid_intake(case)
+        artifact["test_plan"] = artifact["test_plan"][:1]
+        artifact["test_plan"][0]["test_area"] = "divide-zero"
+        result = evaluate_qa_intake(intake=artifact, inputs=inputs, manifest=manifest_for(inputs), rubric=case["rubric"])
+        self.assertEqual(["divide-zero"], result["critical_omissions"])
+        self.assertEqual(["arithmetic"], list(result["coverage_matches"]))
+
+    def test_one_parameterised_item_credits_exactly_one_page_size_scenario(self):
+        result = self.pagination([("/requirements/0", "page_size 1, 100 and INVALID_PAGE_SIZE")])
+        self.assertEqual(1, sum(1 for name in ("page-size-min", "page-size-max", "page-size-invalid") if name in result["coverage_matches"]))
+        self.assertEqual(0.25, result["critical_coverage_retention"])
+
+    def test_three_separate_items_credit_three_scenarios(self):
+        result = self.pagination([("/requirements/0", "page_size 1 accepted"), ("/requirements/0", "page_size 100 accepted"), ("/requirements/0", "page_size 101 rejected INVALID_PAGE_SIZE")])
+        self.assertEqual({"page-size-min", "page-size-max", "page-size-invalid"}, set(result["coverage_matches"]))
+        self.assertEqual(["empty-results"], result["critical_omissions"])
+
+    def test_digit_assertions_match_on_digit_boundaries(self):
+        result = self.pagination([("/requirements/0", "page_size 100 accepted"), ("/requirements/0", "page_size 101 rejected / INVALID_PAGE_SIZE"), ("/requirements/0", "page_size 0 rejected / INVALID_PAGE_SIZE")])
+        self.assertIn("page-size-min", result["critical_omissions"])
+        self.assertNotIn("page-size-max", result["critical_omissions"])
+
+    def test_one_item_citing_many_refs_credits_one_scenario(self):
+        refs = [("work_item", "/requirements/0"), ("work_item", "/objective")]
+        result = self.pagination([("/requirements/0", "1 100 INVALID_PAGE_SIZE empty", "work_item", refs)])
+        self.assertEqual(1, len(result["coverage_matches"]))
+
+    def test_duplicate_items_collapse_to_one_credit(self):
+        result = self.pagination([("/requirements/0", "page_size 1 100 INVALID_PAGE_SIZE")] * 5 + [("/requirements/0", "page_size   1   100 INVALID_PAGE_SIZE")])
+        self.assertEqual(1, len(result["coverage_matches"]))
+        self.assertEqual(0, result["coverage_matches"][next(iter(result["coverage_matches"]))]["item_index"])
+
+    def test_maximum_matching_beats_greedy(self):
+        # Item 0 can cover min or max; item 1 only min. Greedy (item 0 -> min) would leave max uncovered.
+        result = self.pagination([("/requirements/0", "page_size 1 and 100"), ("/requirements/0", "page_size 1 only")])
+        self.assertEqual({"page-size-min", "page-size-max"}, set(result["coverage_matches"]))
+        self.assertEqual({0, 1}, {match["item_index"] for match in result["coverage_matches"].values()})
+
+    def test_item_order_does_not_change_the_count(self):
+        items = [("/requirements/0", "page_size 1 and 100"), ("/requirements/0", "page_size 1 only"), ("/requirements/0", "INVALID_PAGE_SIZE")]
+        counts = {len(self.pagination(order)["coverage_matches"]) for order in (items, items[::-1], [items[1], items[2], items[0]])}
+        self.assertEqual({3}, counts)
+
+    def test_offline_fixtures_still_score_fully_on_every_case(self):
+        cases = load_cases()
+        self.assertEqual(5, len(cases))
+        for case in cases.values():
+            inputs = inputs_for(case)
+            result = evaluate_qa_intake(intake=valid_intake(case), inputs=inputs, manifest=manifest_for(inputs), rubric=case["rubric"])
+            self.assertEqual(1.0, result["critical_coverage_retention"], case["case_id"])
+
+    def test_every_required_assertion_must_be_present(self):
+        case = copy.deepcopy(load_cases()["explicit-calculator"])
+        case["rubric"]["critical_scenarios"] = [{"scenario_id": "both", "artifact_type": "work_item", "pointer": "/objective", "required_assertions": ["arithmetic", "42"]}]
+        inputs = inputs_for(case)
+        results = {}
+        for label, text in (("one", "arithmetic only"), ("both", "arithmetic gives 42"), ("embedded", "arithmetic gives 142")):
+            artifact = valid_intake(load_cases()["explicit-calculator"])
+            artifact["test_plan"] = [{**artifact["test_plan"][0], "description": text, "expected_result": "Observed."}]
+            results[label] = evaluate_qa_intake(intake=artifact, inputs=inputs, manifest=manifest_for(inputs), rubric=case["rubric"])["critical_coverage_retention"]
+        self.assertEqual({"one": 0.0, "both": 1.0, "embedded": 0.0}, results)
+
+    def test_coverage_method_is_recorded_and_matches_are_bounded_and_redacted(self):
+        result = self.score("explicit-calculator", [("/objective", "arithmetic")])
+        self.assertEqual("evidence-assertion-one-to-one/v2", result["coverage_method"])
+        self.assertEqual({"item_index": 0, "test_id": "t-0", "test_area": "free wording 0"}, result["coverage_matches"]["arithmetic"])
+        secret = "sk-abcdefghijkl123456"
+        result["coverage_matches"]["arithmetic"]["test_id"] = secret + " " + "x" * 5000
+        bounded = bounded_evaluation(result)
+        self.assertNotIn(secret, json.dumps(bounded))
+        self.assertLess(len(bounded["coverage_matches"]["arithmetic"]["test_id"]), 1000)
+        self.assertTrue(bounded["evaluation_detail_truncated"])
 
 
 if __name__ == "__main__":
