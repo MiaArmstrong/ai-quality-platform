@@ -34,9 +34,15 @@ for wording alone).
 
 - Alphabetic assertions match as casefolded substrings. Digit-only assertions
   match on digit boundaries (`(?<!\d)1(?!\d)`), so `1` does not match `100`.
-  Residual: prose such as "1 through 100" still credits `page-size-min`.
+  Residual: prose such as "1 through 100" still credits `page-size-min`, and
+  digit runs adjacent to letters, signs or decimal points still match (`1`
+  matches `-1`, `1.5`, `page1`, `v1.0`, `1e5`; `0` matches `0x10`). Assertions
+  mixing digits with other characters (`1.5`, `-1`) are plain substrings, so
+  `1.5` matches `11.5`.
 - Items with identical normalised evidence refs and whitespace-collapsed text
-  collapse to the first before matching.
+  collapse to the first before matching. The collapse is exact-match only:
+  items differing by even one token are not collapsed, and there is no
+  refs-per-item cap (owner decision).
 - Scoring is a deterministic maximum bipartite matching (Kuhn's augmenting
   paths; items by index, scenarios in rubric order): one item credits at most
   one scenario, and covered scenarios are the matched ones. A single

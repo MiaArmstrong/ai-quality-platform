@@ -1153,8 +1153,27 @@ class CoverageMatchingTests(unittest.TestCase):
         self.assertEqual("free wording 1", result["coverage_matches"]["divide-zero"]["test_area"])
 
     def test_gold_label_with_wrong_evidence_ref_does_not_score(self):
-        result = self.score("explicit-calculator", [("/requirements/1", "arithmetic")])
+        case = load_cases()["explicit-calculator"]
+        inputs = inputs_for(case)
+        artifact = valid_intake(case)
+        artifact["test_plan"] = artifact["test_plan"][:1]
+        artifact["test_plan"][0]["evidence_refs"] = [ref(inputs, "work_item", "/requirements/1")]
+        self.assertEqual("arithmetic", artifact["test_plan"][0]["test_area"])
+        self.assertIn("arithmetic", artifact["test_plan"][0]["expected_result"].casefold())
+        result = evaluate_qa_intake(intake=artifact, inputs=inputs, manifest=manifest_for(inputs), rubric=case["rubric"])
         self.assertIn("arithmetic", result["critical_omissions"])
+
+    def test_scenario_without_required_assertions_never_covers(self):
+        case = copy.deepcopy(load_cases()["explicit-calculator"])
+        case["rubric"]["critical_scenarios"] = [{"scenario_id": "no-assertions", "artifact_type": "work_item", "pointer": "/objective", "required_assertions": []}]
+        self.assertTrue(case["rubric"]["critical_scenarios"])
+        inputs = inputs_for(case)
+        artifact = valid_intake(load_cases()["explicit-calculator"])
+        artifact["test_plan"] = artifact["test_plan"][:1]
+        self.assertEqual("/objective", artifact["test_plan"][0]["evidence_refs"][0]["pointer"])
+        result = evaluate_qa_intake(intake=artifact, inputs=inputs, manifest=manifest_for(inputs), rubric=case["rubric"])
+        self.assertEqual(["no-assertions"], result["critical_omissions"])
+        self.assertEqual({}, result["coverage_matches"])
 
     def test_evidence_without_the_assertion_does_not_score(self):
         result = self.score("explicit-calculator", [("/objective", "Something else entirely."), ("/requirements/0", "Nothing relevant.")])
