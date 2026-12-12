@@ -1215,6 +1215,17 @@ class CoverageMatchingTests(unittest.TestCase):
             result = evaluate_qa_intake(intake=valid_intake(case), inputs=inputs, manifest=manifest_for(inputs), rubric=case["rubric"])
             self.assertEqual(1.0, result["critical_coverage_retention"], case["case_id"])
 
+    def test_every_required_assertion_must_be_present(self):
+        case = copy.deepcopy(load_cases()["explicit-calculator"])
+        case["rubric"]["critical_scenarios"] = [{"scenario_id": "both", "artifact_type": "work_item", "pointer": "/objective", "required_assertions": ["arithmetic", "42"]}]
+        inputs = inputs_for(case)
+        results = {}
+        for label, text in (("one", "arithmetic only"), ("both", "arithmetic gives 42"), ("embedded", "arithmetic gives 142")):
+            artifact = valid_intake(load_cases()["explicit-calculator"])
+            artifact["test_plan"] = [{**artifact["test_plan"][0], "description": text, "expected_result": "Observed."}]
+            results[label] = evaluate_qa_intake(intake=artifact, inputs=inputs, manifest=manifest_for(inputs), rubric=case["rubric"])["critical_coverage_retention"]
+        self.assertEqual({"one": 0.0, "both": 1.0, "embedded": 0.0}, results)
+
     def test_coverage_method_is_recorded_and_matches_are_bounded_and_redacted(self):
         result = self.score("explicit-calculator", [("/objective", "arithmetic")])
         self.assertEqual("evidence-assertion-one-to-one/v2", result["coverage_method"])
