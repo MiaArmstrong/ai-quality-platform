@@ -152,12 +152,6 @@ class RobustnessTests(unittest.TestCase):
                     self.assertEqual("PASS", checker.check_file(path).verdict)
                     self.assertEqual(0, run_cli(str(path))[0])
 
-    def test_bom_prefixed_text_is_accepted_by_check_text(self):
-        text = (PASS_DIR / "complete-approved.md").read_text(encoding="utf-8")
-        self.assertEqual("PASS", checker.check_text("\ufeff" + text).verdict)
-        bare = (PASS_DIR / "bare-ledger.json").read_text(encoding="utf-8")
-        self.assertEqual("PASS", checker.check_text("\ufeff" + bare, bare_json=True).verdict)
-
     def test_deeply_nested_json_is_a_classified_rejection_not_a_traceback(self):
         deep = "[" * 100000 + "]" * 100000
         self.assertEqual(["ledger-json-invalid"], checker.check_text(deep, bare_json=True).rule_ids)

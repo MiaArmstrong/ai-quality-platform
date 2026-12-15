@@ -420,7 +420,6 @@ def check_ledger(ledger: Any, prose_lines: list[str] | None = None, ends_with_bl
 
 
 def check_text(text: str, bare_json: bool = False) -> Result:
-    text = text.lstrip("\ufeff")
     if bare_json:
         try:
             ledger = parse_json(text)
