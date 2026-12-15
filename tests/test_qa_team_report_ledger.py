@@ -166,6 +166,12 @@ class LedgerSchemaTests(unittest.TestCase):
                 signoff = {"disposition": disposition, "reason": "r", "signoff_outcome": "approved"}
                 self.assertRejected(self.mutated(lambda d, so=signoff: d["stages"].update(qa_signoff=so)))
 
+    def test_rejects_signoff_outcome_on_skipped_human_gate(self):
+        for disposition in ("SKIPPED", "BLOCKED"):
+            with self.subTest(disposition=disposition):
+                signoff = {"disposition": disposition, "reason": "r", "execution_kind": "human_gate", "signoff_outcome": "approved"}
+                self.assertRejected(self.mutated(lambda d, so=signoff: d["stages"].update(qa_signoff=so)))
+
     def test_rejects_human_fields_without_human_gate_kind(self):
         signoff = {"disposition": "SKIPPED", "reason": "r", "human_actor": "qa-owner"}
         self.assertRejected(self.mutated(lambda d: d["stages"].update(qa_signoff=signoff)))
