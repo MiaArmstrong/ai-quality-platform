@@ -23,7 +23,7 @@
     },
     "stages": {
       "type": "object",
-      "description": "Keyed by workflow node id from .agents/workflows/qa.workflow.json. Required stages: intake, execute, verify, qa_signoff. Conditional stages: triage (SKIPPED with a reason when no failure needs triage) and knowledge_closeout (runs only after an approved sign-off; otherwise SKIPPED, sign-off rejected). Every key must be present so a missing stage cannot be silent. qa_signoff is the human gate: it alone may use execution_kind human_gate.",
+      "description": "Keyed by workflow node id from .agents/workflows/qa.workflow.json. Completion, per qa.workflow.json, requires intake, execute and verify RAN; qa_signoff RAN as a human_gate; knowledge_closeout RAN if the sign-off was approved, or SKIPPED (sign-off rejected) if it was rejected; and triage RAN if execute reported a failure (otherwise triage is SKIPPED with a reason). Every key must be present so a missing stage cannot be silent. qa_signoff is the human gate: it alone may use execution_kind human_gate.",
       "required": ["intake", "execute", "verify", "triage", "qa_signoff", "knowledge_closeout"],
       "properties": {
         "intake": {"$ref": "#/$defs/agent_stage"},
@@ -97,7 +97,15 @@
         },
         {
           "if": {"properties": {"disposition": {"enum": ["SKIPPED", "BLOCKED"]}}, "required": ["disposition"]},
-          "then": {"required": ["reason"]}
+          "then": {"required": ["reason"], "not": {"required": ["signoff_outcome"]}}
+        },
+        {
+          "if": {"required": ["execution_kind"], "properties": {"execution_kind": {"const": "human_gate"}}},
+          "then": {"not": {"anyOf": [{"required": ["model"]}, {"required": ["agent_id"]}]}}
+        },
+        {
+          "if": {"anyOf": [{"required": ["human_actor"]}, {"required": ["signoff_outcome"]}]},
+          "then": {"required": ["execution_kind"], "properties": {"execution_kind": {"const": "human_gate"}}}
         }
       ],
       "additionalProperties": false

@@ -18,6 +18,7 @@ from tools.validate_contracts import load_yaml
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_PATH = ROOT / ".agents/schemas/qa-team-report-ledger.v1.schema.json"
 EXAMPLE_PATH = ROOT / "tests/fixtures/qa_team_report_ledger.example.v1.json"
+COMPLETE_EXAMPLE_PATH = ROOT / "tests/fixtures/qa_team_report_ledger.complete.example.v1.json"
 WORKFLOW_PATH = ROOT / ".agents/workflows/qa.workflow.json"
 LABEL = "agent-reported, not independently verified"
 
@@ -131,6 +132,48 @@ class LedgerSchemaTests(unittest.TestCase):
             with self.subTest(field=field):
                 self.assertRejected(self.mutated(lambda d, f=field, v=value: d["stages"]["execute"].update({f: v})))
 
+    def test_complete_example_is_valid_and_consistent(self):
+        complete = _load(COMPLETE_EXAMPLE_PATH)
+        self.assertEqual([], [e.message for e in self.validator.iter_errors(complete)])
+        self.assertTrue(complete["completion_claimed"])
+        self.assertEqual("human_gate", complete["stages"]["qa_signoff"]["execution_kind"])
+        self.assertEqual("RAN", complete["stages"]["knowledge_closeout"]["disposition"])
+        self.assertNotEqual(complete["stages"]["execute"]["agent_id"], complete["stages"]["verify"]["agent_id"])
+        self.assertTrue(complete["checks"])
+        for check in complete["checks"]:
+            self.assertEqual(complete["target"]["repository"], check["ran_in"]["repository"])
+            self.assertEqual(complete["target"]["head_revision"], check["ran_in"]["revision"])
+
+    def test_rejects_agent_signoff_carrying_human_fields(self):
+        agent = {"disposition": "RAN", "execution_kind": "native_delegation", "role": "orchestrator", "model": "m", "agent_id": "a"}
+        self.assertRejected(self.mutated(lambda d: d["stages"].update(qa_signoff={**agent, "signoff_outcome": "approved", "human_actor": "qa-owner"})))
+        self.assertRejected(self.mutated(lambda d: d["stages"].update(qa_signoff={**agent, "signoff_outcome": "approved"})))
+        self.assertRejected(self.mutated(lambda d: d["stages"].update(qa_signoff={**agent, "human_actor": "qa-owner"})))
+
+    def test_rejects_human_gate_with_model_or_agent_id(self):
+        for field in ("model", "agent_id"):
+            with self.subTest(field=field):
+                signoff = {**self.HUMAN_SIGNOFF, field: "x"}
+                self.assertRejected(self.mutated(lambda d, so=signoff: d["stages"].update(qa_signoff=so)))
+
+    def test_human_gate_role_is_optional(self):
+        signoff = {**self.HUMAN_SIGNOFF, "role": "human_qa_engineer"}
+        self.assertEqual([], self.errors(self.mutated(lambda d: d["stages"].update(qa_signoff=signoff))))
+
+    def test_rejects_signoff_outcome_on_skipped_or_blocked(self):
+        for disposition in ("SKIPPED", "BLOCKED"):
+            with self.subTest(disposition=disposition):
+                signoff = {"disposition": disposition, "reason": "r", "signoff_outcome": "approved"}
+                self.assertRejected(self.mutated(lambda d, so=signoff: d["stages"].update(qa_signoff=so)))
+
+    def test_rejects_human_fields_without_human_gate_kind(self):
+        signoff = {"disposition": "SKIPPED", "reason": "r", "human_actor": "qa-owner"}
+        self.assertRejected(self.mutated(lambda d: d["stages"].update(qa_signoff=signoff)))
+
+    def test_rejects_human_gate_check(self):
+        self.assertTrue(self.example["checks"])
+        self.assertRejected(self.mutated(lambda d: d["checks"][0].update(execution_kind="human_gate")))
+
     def test_rejects_unknown_signoff_outcome(self):
         self.assertRejected(self.mutated(lambda d: d["stages"].update(qa_signoff={**self.HUMAN_SIGNOFF, "signoff_outcome": "maybe"})))
 
@@ -159,7 +202,6 @@ class LedgerSchemaTests(unittest.TestCase):
         self.assertRejected(self.mutated(lambda d: d["stages"]["triage"].update(reason="\n")))
         self.assertRejected(self.mutated(lambda d: d["target"].update(repository=" ")))
         self.assertRejected(self.mutated(lambda d: d["checks"][0].update(output_location="\t")))
-
 
     def test_accepts_single_agent_review_without_stages(self):
         def single(d):

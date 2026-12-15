@@ -818,7 +818,7 @@ List all six stages every time so an omitted stage cannot be silent. On the reje
 
 ### Rules
 
-* Do not claim the team QA run is complete when any required stage (`intake`, `execute`, `verify`, `qa_signoff`) is `SKIPPED` or `BLOCKED`, or when no distinct verifier ran. Report the run as incomplete and name what is missing.
+* Do not claim the team QA run is complete unless, per `qa.workflow.json`: `intake`, `execute` and `verify` are `RAN`; `qa_signoff` is `RAN` as a `human_gate`; `knowledge_closeout` is `RAN` when the sign-off was approved, or `SKIPPED` (sign-off rejected) when it was rejected; and `triage` is `RAN` if `execute` reported a failure. Also do not claim completion when no distinct verifier ran. Otherwise report the run as incomplete and name what is missing.
 * Mock or provider-only output is never described as an executed target check.
 * If roles could not be dispatched (no delegation, missing skill, no access), say so explicitly and name the blocked prerequisite. Do not fall back silently to a solo review presented as a team run.
 * A plain single-agent review stays supported. Label it as a single-agent review (`report_kind: single_agent_review`), do not present it as a team QA run, and keep the claims label and target revisions.
@@ -827,7 +827,7 @@ List all six stages every time so an omitted stage cannot be silent. On the reje
 
 ### Machine-checkable shape
 
-The ledger shape is defined by `.agents/schemas/qa-team-report-ledger.v1.schema.json`, with a valid example at `tests/fixtures/qa_team_report_ledger.example.v1.json`. The schema checks **shape only**. The honesty rules above (completion versus blocked stages, distinct verifier, mock labeling) will be checked by the offline report checker planned in #58; until then nothing enforces them. Each check may carry `ran_in` (repository and revision where it actually ran) so that checker can detect a workspace/target mismatch. Even a checker pass means the report is internally consistent, not that the stages ran.
+The ledger shape is defined by `.agents/schemas/qa-team-report-ledger.v1.schema.json`, with an incomplete-run example at `tests/fixtures/qa_team_report_ledger.example.v1.json` and a complete approved-run example at `tests/fixtures/qa_team_report_ledger.complete.example.v1.json`. The schema checks **shape only**. The honesty rules above (completion versus blocked stages, distinct verifier, mock labeling) will be checked by the offline report checker planned in #58; until then nothing enforces them. Each check may carry `ran_in` (repository and revision where it actually ran) so that checker can detect a workspace/target mismatch. Even a checker pass means the report is internally consistent, not that the stages ran.
 
 ## Evidence rule
 
