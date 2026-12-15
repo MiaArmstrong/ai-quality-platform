@@ -152,6 +152,13 @@ class RobustnessTests(unittest.TestCase):
                     self.assertEqual("PASS", checker.check_file(path).verdict)
                     self.assertEqual(0, run_cli(str(path))[0])
 
+    def test_utf8_bom_before_a_fence_first_report(self):
+        body = (PASS_DIR / "bare-ledger.json").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fence-first.md"
+            path.write_bytes(b"\xef\xbb\xbf" + f"```json\n{body}\n```\n".encode("utf-8"))
+            self.assertEqual("PASS", checker.check_file(path).verdict)
+
     def test_deeply_nested_json_is_a_classified_rejection_not_a_traceback(self):
         deep = "[" * 100000 + "]" * 100000
         self.assertEqual(["ledger-json-invalid"], checker.check_text(deep, bare_json=True).rule_ids)
