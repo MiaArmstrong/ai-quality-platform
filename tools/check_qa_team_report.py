@@ -148,7 +148,9 @@ def extract_ledger_blocks(text: str) -> tuple[list[str], list[str], bool, bool]:
         while j < len(lines) and not close.match(lines[j]):
             j += 1
         if j >= len(lines):
-            if tag == "json":
+            # An unclosed fence runs to the end of the document (CommonMark), so a
+            # ledger hidden in it under any tag must not be silently ignored.
+            if tag == "json" or _looks_like_ledger("\n".join(lines[i + 1 :])):
                 unterminated = True
             break
         content = "\n".join(lines[i + 1 : j])
@@ -429,7 +431,7 @@ def check_text(text: str, bare_json: bool = False) -> Result:
         return check_ledger(ledger)
     blocks, prose, unterminated, ends = extract_ledger_blocks(text)
     if unterminated:
-        return Result([Finding("ledger-block-unterminated", "a ```json block is never closed")])
+        return Result([Finding("ledger-block-unterminated", "a ```json or ledger-shaped fenced block is never closed")])
     if not blocks:
         return Result([Finding("ledger-block-missing", "no fenced json ledger block found")])
     if len(blocks) > 1:
