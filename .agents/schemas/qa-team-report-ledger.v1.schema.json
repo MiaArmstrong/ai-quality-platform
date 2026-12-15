@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "qa-team-report-ledger/v1",
   "title": "QA Agent Team report stage ledger",
-  "description": "Machine-checkable SHAPE of the stage ledger that ends a QA Agent Team report (see .agents/skills/qa-agent-team/SKILL.md). Every ledger is an agent-written claim, not evidence, and must carry the claims label. This schema checks structure only. The cross-field honesty rules (no completion claim with a SKIPPED/BLOCKED required stage, a distinct verifier, mock or provider-only output never labeled as an executed target check) are enforced by the offline report checker tracked in issue #58, not here. A schema pass does not mean the stages ran.",
+  "description": "Machine-checkable SHAPE of the stage ledger that ends a QA Agent Team report (see .agents/skills/qa-agent-team/SKILL.md). Every ledger is an agent-written claim, not evidence, and must carry the claims label. This schema checks structure only. The cross-field honesty rules (no completion claim with a SKIPPED/BLOCKED required stage, a distinct verifier, mock or provider-only output never labeled as an executed target check, checks run in the target repository) will be checked by the offline report checker planned in #58; until then nothing enforces them. A schema pass does not mean the stages ran. Revisions are git-style lowercase hex object ids (SHA-1 or SHA-256, abbreviated or full).",
   "type": "object",
   "required": ["schema_version", "claims_label", "report_kind", "completion_claimed", "target", "checks", "outstanding_human_decisions"],
   "properties": {
@@ -15,7 +15,7 @@
       "type": "object",
       "required": ["repository", "base_revision", "head_revision"],
       "properties": {
-        "repository": {"type": "string", "minLength": 1},
+        "repository": {"$ref": "#/$defs/text"},
         "base_revision": {"$ref": "#/$defs/revision"},
         "head_revision": {"$ref": "#/$defs/revision"}
       },
@@ -23,15 +23,15 @@
     },
     "stages": {
       "type": "object",
-      "description": "Keyed by stage id from .agents/workflows/qa.workflow.json. Required stages: intake, execute, verify, qa_signoff, knowledge_closeout. Conditional stage: triage (SKIPPED with a reason when no failure needs triage). Every key must be present so a missing stage cannot be silent.",
+      "description": "Keyed by workflow node id from .agents/workflows/qa.workflow.json. Required stages: intake, execute, verify, qa_signoff. Conditional stages: triage (SKIPPED with a reason when no failure needs triage) and knowledge_closeout (runs only after an approved sign-off; otherwise SKIPPED, sign-off rejected). Every key must be present so a missing stage cannot be silent. qa_signoff is the human gate: it alone may use execution_kind human_gate.",
       "required": ["intake", "execute", "verify", "triage", "qa_signoff", "knowledge_closeout"],
       "properties": {
-        "intake": {"$ref": "#/$defs/stage"},
-        "execute": {"$ref": "#/$defs/stage"},
-        "verify": {"$ref": "#/$defs/stage"},
-        "triage": {"$ref": "#/$defs/stage"},
+        "intake": {"$ref": "#/$defs/agent_stage"},
+        "execute": {"$ref": "#/$defs/agent_stage"},
+        "verify": {"$ref": "#/$defs/agent_stage"},
+        "triage": {"$ref": "#/$defs/agent_stage"},
         "qa_signoff": {"$ref": "#/$defs/stage"},
-        "knowledge_closeout": {"$ref": "#/$defs/stage"}
+        "knowledge_closeout": {"$ref": "#/$defs/agent_stage"}
       },
       "additionalProperties": false
     },
@@ -41,15 +41,22 @@
         "type": "object",
         "required": ["description", "execution_kind", "target_executed", "output_location"],
         "properties": {
-          "description": {"type": "string", "minLength": 1},
-          "execution_kind": {"$ref": "#/$defs/execution_kind"},
+          "description": {"$ref": "#/$defs/text"},
+          "execution_kind": {"$ref": "#/$defs/agent_execution_kind"},
           "target_executed": {"type": "boolean", "description": "Claim that the check ran against the target repository at the stated head revision."},
-          "output_location": {"type": "string", "minLength": 1}
+          "ran_in": {
+            "type": "object",
+            "description": "Where the check actually ran. #58 compares it with target to catch workspace/target mismatch.",
+            "required": ["repository", "revision"],
+            "properties": {"repository": {"$ref": "#/$defs/text"}, "revision": {"$ref": "#/$defs/revision"}},
+            "additionalProperties": false
+          },
+          "output_location": {"$ref": "#/$defs/text"}
         },
         "additionalProperties": false
       }
     },
-    "outstanding_human_decisions": {"type": "array", "items": {"type": "string", "minLength": 1}}
+    "outstanding_human_decisions": {"type": "array", "items": {"$ref": "#/$defs/text"}}
   },
   "allOf": [
     {
@@ -59,23 +66,34 @@
   ],
   "additionalProperties": false,
   "$defs": {
-    "revision": {"type": "string", "pattern": "^[0-9a-f]{7,64}$"},
-    "execution_kind": {"enum": ["native_delegation", "provider_reasoning_only", "mock"]},
+    "text": {"type": "string", "pattern": "\\S"},
+    "revision": {"type": "string", "pattern": "^[0-9a-f]{7,64}(?![\\s\\S])"},
+    "agent_execution_kind": {"enum": ["native_delegation", "provider_reasoning_only", "mock"]},
     "stage": {
       "type": "object",
       "required": ["disposition"],
       "properties": {
         "disposition": {"enum": ["RAN", "SKIPPED", "BLOCKED"]},
-        "reason": {"type": "string", "minLength": 1, "description": "Why the stage was SKIPPED, or the BLOCKED prerequisite."},
-        "role": {"type": "string", "minLength": 1},
-        "model": {"type": "string", "minLength": 1},
-        "agent_id": {"type": "string", "minLength": 1},
-        "execution_kind": {"$ref": "#/$defs/execution_kind"}
+        "reason": {"$ref": "#/$defs/text", "description": "Why the stage was SKIPPED, or the BLOCKED prerequisite."},
+        "role": {"$ref": "#/$defs/text"},
+        "model": {"$ref": "#/$defs/text", "description": "Model id or tier name."},
+        "agent_id": {"$ref": "#/$defs/text"},
+        "execution_kind": {"enum": ["native_delegation", "provider_reasoning_only", "mock", "human_gate"]},
+        "human_actor": {"$ref": "#/$defs/text", "description": "Who recorded the human decision (human_gate only)."},
+        "signoff_outcome": {"enum": ["approved", "rejected"]}
       },
       "allOf": [
         {
           "if": {"properties": {"disposition": {"const": "RAN"}}, "required": ["disposition"]},
-          "then": {"required": ["role", "model", "agent_id", "execution_kind"]}
+          "then": {"required": ["execution_kind"]}
+        },
+        {
+          "if": {"properties": {"disposition": {"const": "RAN"}, "execution_kind": {"const": "human_gate"}}, "required": ["disposition", "execution_kind"]},
+          "then": {"required": ["human_actor", "signoff_outcome"]}
+        },
+        {
+          "if": {"properties": {"disposition": {"const": "RAN"}, "execution_kind": {"enum": ["native_delegation", "provider_reasoning_only", "mock"]}}, "required": ["disposition", "execution_kind"]},
+          "then": {"required": ["role", "model", "agent_id"]}
         },
         {
           "if": {"properties": {"disposition": {"enum": ["SKIPPED", "BLOCKED"]}}, "required": ["disposition"]},
@@ -83,6 +101,11 @@
         }
       ],
       "additionalProperties": false
+    },
+    "agent_stage": {
+      "$ref": "#/$defs/stage",
+      "properties": {"execution_kind": {"$ref": "#/$defs/agent_execution_kind"}},
+      "not": {"anyOf": [{"required": ["human_actor"]}, {"required": ["signoff_outcome"]}]}
     }
   }
 }

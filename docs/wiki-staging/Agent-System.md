@@ -65,11 +65,13 @@ Consequences:
   dispatch evidence for intake, execution and a distinct verifier) remain
   **unmet for native-host runs**. They are blocked on host capability. They are
   not re-scoped or dropped.
-- As a labeled mitigation, every team QA report ends with a stage ledger (see the
-  `qa-agent-team` skill and `.agents/schemas/qa-team-report-ledger.v1.schema.json`).
-  The ledger is written by the reporting agent and is labeled
-  `agent-reported, not independently verified`. It is a claim, not evidence, and
-  does not close the criteria above.
+- As a labeled mitigation, the `qa-agent-team` skill instructs every team QA
+  report to end with a stage ledger (shape:
+  `.agents/schemas/qa-team-report-ledger.v1.schema.json`). A host run that never
+  loads the skill (the #13 failure mode) will not produce one, and a missing
+  ledger must not be read as anything. The ledger is written by the reporting
+  agent and is labeled `agent-reported, not independently verified`. It is a
+  claim, not evidence, and does not close the criteria above.
 - An offline checker for overclaiming reports is tracked in #58. A pass would mean
   a report is internally consistent, not that the stages ran.
 - The host-invocation evaluation procedure and the deferred live capture

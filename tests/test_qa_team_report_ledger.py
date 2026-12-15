@@ -97,6 +97,57 @@ class LedgerSchemaTests(unittest.TestCase):
         self.assertRejected(self.mutated(lambda d: d["stages"]["execute"].update(execution_kind="simulated")))
         self.assertRejected(self.mutated(lambda d: d["checks"][0].update(execution_kind="simulated")))
 
+    HUMAN_SIGNOFF = {"disposition": "RAN", "execution_kind": "human_gate", "human_actor": "qa-owner", "signoff_outcome": "approved"}
+
+    def test_accepts_human_gate_signoff(self):
+        for outcome in ("approved", "rejected"):
+            with self.subTest(outcome=outcome):
+                doc = self.mutated(lambda d, o=outcome: d["stages"].update(qa_signoff={**self.HUMAN_SIGNOFF, "signoff_outcome": o}))
+                self.assertEqual([], [e.message for e in self.errors(doc)])
+
+    def test_rejects_human_gate_on_other_stages(self):
+        stages = [k for k in self.example["stages"] if k != "qa_signoff"]
+        self.assertTrue(stages)
+        for stage in stages:
+            with self.subTest(stage=stage):
+                self.assertRejected(self.mutated(lambda d, s=stage: d["stages"].update({s: dict(self.HUMAN_SIGNOFF)})))
+
+    def test_rejects_human_gate_without_outcome_or_actor(self):
+        for field in ("signoff_outcome", "human_actor"):
+            with self.subTest(field=field):
+                signoff = {k: v for k, v in self.HUMAN_SIGNOFF.items() if k != field}
+                self.assertRejected(self.mutated(lambda d, so=signoff: d["stages"].update(qa_signoff=so)))
+
+    def test_rejects_unknown_signoff_outcome(self):
+        self.assertRejected(self.mutated(lambda d: d["stages"].update(qa_signoff={**self.HUMAN_SIGNOFF, "signoff_outcome": "maybe"})))
+
+    def test_agent_signoff_still_needs_model_and_agent(self):
+        signoff = {"disposition": "RAN", "execution_kind": "native_delegation", "role": "orchestrator"}
+        self.assertRejected(self.mutated(lambda d: d["stages"].update(qa_signoff=signoff)))
+
+    def test_ran_in_accepted_and_validated(self):
+        self.assertTrue(self.example["checks"])
+        self.assertIn("ran_in", self.example["checks"][0])
+        self.assertRejected(self.mutated(lambda d: d["checks"][0]["ran_in"].update(revision="NOTHEX1")))
+        self.assertRejected(self.mutated(lambda d: d["checks"][0]["ran_in"].pop("repository")))
+        self.assertRejected(self.mutated(lambda d: d["checks"][0]["ran_in"].update(extra="x")))
+
+    def test_rejects_malformed_revision(self):
+        for bad in ("ABCDEF1", "abcdef", "12345", "abc1234\n", "abc123g", ""):
+            with self.subTest(revision=bad):
+                self.assertRejected(self.mutated(lambda d, b=bad: d["target"].update(head_revision=b)))
+                self.assertRejected(self.mutated(lambda d, b=bad: d["checks"][0]["ran_in"].update(revision=b)))
+
+    def test_rejects_unknown_stage_field(self):
+        self.assertRejected(self.mutated(lambda d: d["stages"]["execute"].update(surprise=True)))
+
+    def test_rejects_whitespace_only_text(self):
+        self.assertRejected(self.mutated(lambda d: d["stages"]["execute"].update(role="  ")))
+        self.assertRejected(self.mutated(lambda d: d["stages"]["triage"].update(reason="\n")))
+        self.assertRejected(self.mutated(lambda d: d["target"].update(repository=" ")))
+        self.assertRejected(self.mutated(lambda d: d["checks"][0].update(output_location="\t")))
+
+
     def test_accepts_single_agent_review_without_stages(self):
         def single(d):
             d["report_kind"] = "single_agent_review"
