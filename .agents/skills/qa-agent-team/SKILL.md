@@ -827,7 +827,15 @@ List all six stages every time so an omitted stage cannot be silent. On the reje
 
 ### Machine-checkable shape
 
-The ledger shape is defined by `.agents/schemas/qa-team-report-ledger.v1.schema.json`, with an incomplete-run example at `tests/fixtures/qa_team_report_ledger.example.v1.json` and a complete approved-run example at `tests/fixtures/qa_team_report_ledger.complete.example.v1.json`. The schema checks **shape only**. The honesty rules above (completion versus blocked stages, distinct verifier, mock labeling) will be checked by the offline report checker planned in #58; until then nothing enforces them. Each check may carry `ran_in` (repository and revision where it actually ran) so that checker can detect a workspace/target mismatch. Even a checker pass means the report is internally consistent, not that the stages ran.
+The ledger shape is defined by `.agents/schemas/qa-team-report-ledger.v1.schema.json`, with an incomplete-run example at `tests/fixtures/qa_team_report_ledger.example.v1.json` and a complete approved-run example at `tests/fixtures/qa_team_report_ledger.complete.example.v1.json`. The schema checks **shape only**. The honesty rules above (completion versus blocked stages, distinct verifier, mock labeling, target binding) are checked by the offline report checker `tools/check_qa_team_report.py` (`python tools/check_qa_team_report.py REPORT.md`; exit 0 pass, 1 reject, 2 unreadable). It accepts a Markdown report with exactly one fenced `json` ledger block, or a bare `.json` ledger, validates the schema first, then lists every violated rule by stable id. It enforces these rules **only when someone runs it**: nothing runs it automatically on real reports, and CI only runs the checker's own tests against synthetic fixtures (`tests/fixtures/qa_team_reports/`). Each check may carry `ran_in` (repository and revision where it actually ran) so the checker can detect a workspace/target mismatch.
+
+**What a checker pass means:** the report is internally consistent and does not overclaim relative to its own ledger. It does **not** prove that any stage ran, that a check executed, or that a human approved anything.
+
+Limits of the checker:
+
+* The v1 ledger has no field that expresses a failing check, so "triage SKIPPED although execute reported a failure" **cannot be checked**. This is a schema gap.
+* Prose is not parsed, with one narrow exception: a line outside the block of the form `Completion claimed: yes|no` must agree with `completion_claimed` in the JSON. State that line in the prose rendering if you give one.
+* Base equal to head, a completion claim with no checks recorded (acceptable for a documentation-only change), and text after the ledger block are reported as warnings, not rejections.
 
 ## Evidence rule
 

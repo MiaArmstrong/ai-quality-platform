@@ -72,8 +72,15 @@ Consequences:
   ledger must not be read as anything. The ledger is written by the reporting
   agent and is labeled `agent-reported, not independently verified`. It is a
   claim, not evidence, and does not close the criteria above.
-- An offline checker for overclaiming reports is tracked in #58. A pass would mean
-  a report is internally consistent, not that the stages ran.
+- `tools/check_qa_team_report.py` is an offline checker for overclaiming reports
+  (#58). It validates the ledger schema, then rejects cross-field overclaims
+  (completion with a missing or non-human stage, a non-distinct verifier, mock or
+  provider-only output labeled as an executed target check, a workspace/target
+  mismatch, and similar). It enforces nothing automatically: it runs only when
+  someone invokes it, and CI runs only its tests on synthetic fixtures, never on
+  real reports. A pass means a report is internally consistent, not that the
+  stages ran. The v1 ledger cannot express a failing check, so "triage skipped
+  although execute failed" is not checkable (a schema gap).
 - The host-invocation evaluation procedure and the deferred live capture
   experiment are tracked in #59. No live capture result is claimed.
 
