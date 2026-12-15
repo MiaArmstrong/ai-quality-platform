@@ -227,7 +227,7 @@ offline and deterministically (no model calls). It extracts exactly one fenced
 `.agents/schemas/qa-team-report-ledger.v1.schema.json`, then applies cross-field
 honesty rules and lists every violated rule by stable id. Exit codes: 0 pass,
 1 reject, 2 unreadable input. Warnings (base equal to head, completion with no
-checks recorded, text after the ledger) are reported separately and never reject.
+target-executed check, text after the ledger) are reported separately and never reject.
 
 A pass means the report is internally consistent. It does not prove any stage ran.
 The checker enforces nothing unless someone runs it. CI runs only its tests

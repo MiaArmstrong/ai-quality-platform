@@ -834,10 +834,10 @@ The ledger shape is defined by `.agents/schemas/qa-team-report-ledger.v1.schema.
 Limits of the checker:
 
 * "Execute reported a failure" is defined from the ledger as: any check with `result` `fail` or `error`. A check with no `result` is unknown and creates no triage requirement, so an agent that omits `result` also avoids the triage rule. The checker cannot see a failure the ledger does not record.
-* A ledger must be the only ledger in the report. Duplicate JSON keys are rejected, and any fenced block (backtick or tilde fence, any language tag) whose content is a ledger counts toward the one-ledger limit. A ledger hidden only inside an HTML comment is not detected.
+* A ledger must be the only ledger in the report. Duplicate JSON keys are rejected, and any fenced block (backtick or tilde fence, any language tag) whose content is a ledger counts toward the one-ledger limit. A ledger is not detected when it sits only inside an HTML comment, in an indented (four-space) code block, or in a fence that is not tagged json and is not parseable as an object with the exact v1 `schema_version`.
 * Abbreviated and full revisions are compared by prefix, and repository names are compared exactly (case-sensitive).
 * Prose is not parsed, with one narrow exception: a line outside the block of the form `Completion claimed: yes|no` must agree with `completion_claimed` in the JSON. State that line in the prose rendering if you give one.
-* Base equal to head, a completion claim with no checks recorded (acceptable for a documentation-only change), and text after the ledger block are reported as warnings, not rejections.
+* Base equal to head, a completion claim with no target-executed check (acceptable for a documentation-only change), and text after the ledger block are reported as warnings, not rejections.
 
 ## Evidence rule
 

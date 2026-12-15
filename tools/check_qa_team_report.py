@@ -28,8 +28,9 @@ Documented behaviour:
   parsers disagree about which duplicate wins.
 
 Not mechanically checkable (documented, not implemented):
-- A ledger that is only inside an HTML comment, or in a fence whose content is
-  not parseable JSON and not tagged json, is not detected as a ledger.
+- A ledger that is only inside an HTML comment, in an indented (four-space)
+  code block, or in a fence that is not tagged json and is not parseable as an
+  object with the exact v1 schema_version, is not detected as a ledger.
 - prose that disagrees with the JSON block, except one narrow case: a line of the
   form `Completion claimed: yes|no|true|false` outside the block (rule
   prose-completion-disagrees). Free-form prose is not parsed.
