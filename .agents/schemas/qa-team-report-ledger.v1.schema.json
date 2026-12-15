@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "qa-team-report-ledger/v1",
   "title": "QA Agent Team report stage ledger",
-  "description": "Machine-checkable SHAPE of the stage ledger that ends a QA Agent Team report (see .agents/skills/qa-agent-team/SKILL.md). Every ledger is an agent-written claim, not evidence, and must carry the claims label. This schema checks structure only. The cross-field honesty rules (no completion claim with a SKIPPED/BLOCKED required stage, a distinct verifier, mock or provider-only output never labeled as an executed target check, checks run in the target repository) will be checked by the offline report checker planned in #58; until then nothing enforces them. A schema pass does not mean the stages ran. Revisions are git-style lowercase hex object ids (SHA-1 or SHA-256, abbreviated or full).",
+  "description": "Machine-checkable SHAPE of the stage ledger that ends a QA Agent Team report (see .agents/skills/qa-agent-team/SKILL.md). Every ledger is an agent-written claim, not evidence, and must carry the claims label. This schema checks structure only. The cross-field honesty rules (no completion claim with a SKIPPED/BLOCKED required stage, a distinct verifier, mock or provider-only output never labeled as an executed target check, checks run in the target repository) are checked by the offline report checker tools/check_qa_team_report.py, which enforces them only when someone runs it (CI runs only its tests on synthetic fixtures). A schema pass does not mean the stages ran. Revisions are git-style lowercase hex object ids (SHA-1 or SHA-256, abbreviated or full).",
   "type": "object",
   "required": ["schema_version", "claims_label", "report_kind", "completion_claimed", "target", "checks", "outstanding_human_decisions"],
   "properties": {
@@ -10,7 +10,7 @@
     "claims_label": {"const": "agent-reported, not independently verified"},
     "report_kind": {"enum": ["team_qa", "single_agent_review"]},
     "completion_claimed": {"type": "boolean"},
-    "distinct_verifier_claimed": {"type": "boolean", "description": "Claim that the adversarial verifier was a different agent from the executor. Cross-checked against stage agent_id values by #58."},
+    "distinct_verifier_claimed": {"type": "boolean", "description": "Claim that the adversarial verifier was a different agent from the executor. Cross-checked against stage agent_id values by tools/check_qa_team_report.py."},
     "target": {
       "type": "object",
       "required": ["repository", "base_revision", "head_revision"],
@@ -46,12 +46,13 @@
           "target_executed": {"type": "boolean", "description": "Claim that the check ran against the target repository at the stated head revision."},
           "ran_in": {
             "type": "object",
-            "description": "Where the check actually ran. #58 compares it with target to catch workspace/target mismatch.",
+            "description": "Where the check actually ran. tools/check_qa_team_report.py compares it with target to catch workspace/target mismatch.",
             "required": ["repository", "revision"],
             "properties": {"repository": {"$ref": "#/$defs/text"}, "revision": {"$ref": "#/$defs/revision"}},
             "additionalProperties": false
           },
-          "output_location": {"$ref": "#/$defs/text"}
+          "output_location": {"$ref": "#/$defs/text"},
+          "result": {"enum": ["pass", "fail", "error"], "description": "Optional outcome of the check. A check without a result is unknown and creates no triage requirement. A fail or error under a completion claim requires triage RAN (tools/check_qa_team_report.py, completion-failure-without-triage)."}
         },
         "additionalProperties": false
       }

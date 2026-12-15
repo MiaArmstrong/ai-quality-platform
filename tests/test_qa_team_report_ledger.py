@@ -194,6 +194,17 @@ class LedgerSchemaTests(unittest.TestCase):
         self.assertRejected(self.mutated(lambda d: d["checks"][0]["ran_in"].pop("repository")))
         self.assertRejected(self.mutated(lambda d: d["checks"][0]["ran_in"].update(extra="x")))
 
+    def test_check_result_is_optional_and_enumerated(self):
+        self.assertTrue(self.example["checks"])
+        self.assertNotIn("result", self.example["checks"][0])
+        self.assertEqual([], self.errors(self.example))
+        for good in ("pass", "fail", "error"):
+            with self.subTest(result=good):
+                self.assertEqual([], self.errors(self.mutated(lambda d, g=good: d["checks"][0].update(result=g))))
+        for bad in ("passed", "FAIL", "", None, True):
+            with self.subTest(result=bad):
+                self.assertRejected(self.mutated(lambda d, b=bad: d["checks"][0].update(result=b)))
+
     def test_rejects_malformed_revision(self):
         for bad in ("ABCDEF1", "abcdef", "12345", "abc1234\n", "abc123g", ""):
             with self.subTest(revision=bad):

@@ -218,3 +218,26 @@ PR description being out of date) counts toward precision like any other.
 
 Open decisions: whether external review tools (for example CodeRabbit) share this
 schema. Recall measurement is tracked separately in #46.
+
+## QA Agent Team report checker
+
+`tools/check_qa_team_report.py` checks a QA Agent Team report's stage ledger
+offline and deterministically (no model calls). It extracts exactly one fenced
+`json` block (or reads a bare `.json` ledger), validates it against
+`.agents/schemas/qa-team-report-ledger.v1.schema.json`, then applies cross-field
+honesty rules and lists every violated rule by stable id. Exit codes: 0 pass,
+1 reject, 2 unreadable input. Warnings (base equal to head, completion with no
+target-executed check, text after the ledger) are reported separately and never reject.
+
+A pass means the report is internally consistent. It does not prove any stage ran.
+The checker enforces nothing unless someone runs it. CI runs only its tests
+(`tests/test_check_qa_team_report.py`) against synthetic fixtures in
+`tests/fixtures/qa_team_reports/`, one failing fixture per rule; it does not check
+real reports. Every rule was mutation-verified (AGENTS.md section 8) by disabling
+it and confirming its own fixture test fails. "Execute reported a failure" is
+defined from the optional check `result` (`fail` or `error`, added to the ledger
+schema in the same change); a check with no `result` is unknown and creates no
+triage requirement. Also documented behaviour: revisions compare by prefix,
+repository names compare exactly (case-sensitive), agent ids compare after
+`strip()` and `casefold()`, duplicate JSON keys are rejected, and a ledger hidden
+only inside an HTML comment is not detected.
