@@ -118,6 +118,19 @@ class LedgerSchemaTests(unittest.TestCase):
                 signoff = {k: v for k, v in self.HUMAN_SIGNOFF.items() if k != field}
                 self.assertRejected(self.mutated(lambda d, so=signoff: d["stages"].update(qa_signoff=so)))
 
+    def test_human_gate_kind_rejected_on_other_stages_even_when_skipped(self):
+        stages = [k for k in self.example["stages"] if k != "qa_signoff"]
+        self.assertTrue(stages)
+        for stage in stages:
+            with self.subTest(stage=stage):
+                skipped = {"disposition": "SKIPPED", "reason": "n/a", "execution_kind": "human_gate"}
+                self.assertRejected(self.mutated(lambda d, s=stage: d["stages"].update({s: skipped})))
+
+    def test_human_fields_rejected_on_agent_stages(self):
+        for field, value in (("human_actor", "someone"), ("signoff_outcome", "approved")):
+            with self.subTest(field=field):
+                self.assertRejected(self.mutated(lambda d, f=field, v=value: d["stages"]["execute"].update({f: v})))
+
     def test_rejects_unknown_signoff_outcome(self):
         self.assertRejected(self.mutated(lambda d: d["stages"].update(qa_signoff={**self.HUMAN_SIGNOFF, "signoff_outcome": "maybe"})))
 
