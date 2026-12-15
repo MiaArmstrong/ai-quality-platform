@@ -60,6 +60,7 @@ Stage ledger (agent-reported, not independently verified):
       "description": "unit test suite at head revision",
       "execution_kind": "native_delegation",
       "target_executed": true,
+      "result": "pass",
       "output_location": "executor handoff artifact, section raw_output",
       "ran_in": {
         "repository": "example-org/example-service",

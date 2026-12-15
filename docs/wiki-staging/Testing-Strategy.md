@@ -234,5 +234,10 @@ The checker enforces nothing unless someone runs it. CI runs only its tests
 (`tests/test_check_qa_team_report.py`) against synthetic fixtures in
 `tests/fixtures/qa_team_reports/`, one failing fixture per rule; it does not check
 real reports. Every rule was mutation-verified (AGENTS.md section 8) by disabling
-it and confirming its own fixture test fails. Known gap: the v1 ledger cannot
-express a failing check, so the triage-after-failure rule is not checkable.
+it and confirming its own fixture test fails. "Execute reported a failure" is
+defined from the optional check `result` (`fail` or `error`, added to the ledger
+schema in the same change); a check with no `result` is unknown and creates no
+triage requirement. Also documented behaviour: revisions compare by prefix,
+repository names compare exactly (case-sensitive), agent ids compare after
+`strip()` and `casefold()`, duplicate JSON keys are rejected, and a ledger hidden
+only inside an HTML comment is not detected.

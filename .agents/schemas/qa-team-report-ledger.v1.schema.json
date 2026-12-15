@@ -51,7 +51,8 @@
             "properties": {"repository": {"$ref": "#/$defs/text"}, "revision": {"$ref": "#/$defs/revision"}},
             "additionalProperties": false
           },
-          "output_location": {"$ref": "#/$defs/text"}
+          "output_location": {"$ref": "#/$defs/text"},
+          "result": {"enum": ["pass", "fail", "error"], "description": "Optional outcome of the check. A check without a result is unknown and creates no triage requirement. A fail or error under a completion claim requires triage RAN (tools/check_qa_team_report.py, completion-failure-without-triage)."}
         },
         "additionalProperties": false
       }

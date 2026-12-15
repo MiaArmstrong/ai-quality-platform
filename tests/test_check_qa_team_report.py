@@ -29,9 +29,10 @@ EXAMPLE_COMPLETE = ROOT / "tests/fixtures/qa_team_report_ledger.complete.example
 # or its fixture fails a test.
 ALL_RULE_IDS = {
     "ledger-block-missing", "ledger-block-multiple", "ledger-block-unterminated",
-    "ledger-json-invalid", "schema-invalid",
+    "ledger-json-invalid", "ledger-duplicate-key", "schema-invalid",
     "completion-stage-not-run", "completion-triage-blocked", "completion-signoff-not-human",
     "completion-closeout-mismatch", "completion-nontarget-execute",
+    "completion-mock-stage", "completion-failure-without-triage",
     "verifier-not-run", "verifier-same-agent", "verifier-claim-contradicts-agents",
     "check-nontarget-kind-executed", "target-executed-without-ran-in", "target-mismatch",
     "skipped-stage-has-agent-fields", "ran-stage-has-reason",
@@ -101,6 +102,7 @@ class WarningTests(unittest.TestCase):
 
     def test_each_warning_comes_from_its_fixture(self):
         for name, wid in (("base-equals-head", "base-equals-head"), ("docs-only", "completion-without-checks"),
+                          ("completion-no-target-checks", "completion-without-checks"),
                           ("ledger-not-at-end", "ledger-not-at-end")):
             with self.subTest(name):
                 self.assertEqual([wid], checker.check_file(PASS_DIR / f"{name}.md").warning_ids)
@@ -138,6 +140,47 @@ class ExtractionTests(unittest.TestCase):
         del ledger["claims_label"]
         ledger["stages"]["verify"]["agent_id"] = "agent-b"  # would also be verifier-same-agent
         self.assertEqual({"schema-invalid"}, set(checker.check_ledger(ledger).rule_ids))
+
+
+class RobustnessTests(unittest.TestCase):
+    def test_utf8_bom_is_accepted_for_markdown_and_bare_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for src in (PASS_DIR / "complete-approved.md", PASS_DIR / "bare-ledger.json"):
+                with self.subTest(src.name):
+                    path = Path(tmp) / src.name
+                    path.write_bytes(b"\xef\xbb\xbf" + src.read_bytes())
+                    self.assertEqual("PASS", checker.check_file(path).verdict)
+                    self.assertEqual(0, run_cli(str(path))[0])
+
+    def test_bom_prefixed_text_is_accepted_by_check_text(self):
+        text = (PASS_DIR / "complete-approved.md").read_text(encoding="utf-8")
+        self.assertEqual("PASS", checker.check_text("\ufeff" + text).verdict)
+        bare = (PASS_DIR / "bare-ledger.json").read_text(encoding="utf-8")
+        self.assertEqual("PASS", checker.check_text("\ufeff" + bare, bare_json=True).verdict)
+
+    def test_deeply_nested_json_is_a_classified_rejection_not_a_traceback(self):
+        deep = "[" * 100000 + "]" * 100000
+        self.assertEqual(["ledger-json-invalid"], checker.check_text(deep, bare_json=True).rule_ids)
+        self.assertEqual(["ledger-json-invalid"], checker.check_text(f"```json\n{deep}\n```\n").rule_ids)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "deep.json"
+            path.write_text(deep, encoding="utf-8")
+            code, out, _ = run_cli(str(path), "--json")
+        self.assertEqual(1, code)
+        self.assertEqual(["ledger-json-invalid"], [v["rule_id"] for v in json.loads(out)["violations"]])
+
+    def test_deeply_nested_non_ledger_fence_does_not_crash(self):
+        deep = "[" * 100000 + "]" * 100000
+        text = (PASS_DIR / "incomplete-honest.md").read_text(encoding="utf-8") + f"\n```text\n{deep}\n```\n"
+        self.assertEqual("PASS", checker.check_text(text).verdict)
+
+    def test_duplicate_key_in_bare_json(self):
+        text = '{"schema_version": "x", "schema_version": "y"}'
+        self.assertEqual(["ledger-duplicate-key"], checker.check_text(text, bare_json=True).rule_ids)
+
+    def test_non_ledger_fence_with_json_content_is_not_a_second_ledger(self):
+        text = (PASS_DIR / "incomplete-honest.md").read_text(encoding="utf-8") + '\n```yaml\n{"a": 1}\n```\n'
+        self.assertEqual([], checker.check_text(text).rule_ids)
 
 
 class GenericityTests(unittest.TestCase):
@@ -201,6 +244,39 @@ class RuleBoundaryTests(unittest.TestCase):
             d["completion_claimed"] = False
             d["stages"]["execute"] = {"disposition": "BLOCKED", "reason": "no sandbox"}
         self.assertEqual(["verifier-not-run"], self.ids(fn))
+
+    def test_deleting_the_verify_stage_is_rejected(self):
+        self.assertEqual(["schema-invalid"], self.ids(lambda d: d["stages"].pop("verify")))
+
+    def test_replacing_human_signoff_with_agent_signoff_is_rejected(self):
+        agent = {"disposition": "RAN", "role": "qa_signoff", "model": "m", "agent_id": "agent-e", "execution_kind": "native_delegation"}
+        self.assertEqual(["completion-signoff-not-human"], self.ids(lambda d: d["stages"].update(qa_signoff=agent)))
+
+    def test_agent_ids_compare_after_strip_and_casefold(self):
+        self.assertEqual(["verifier-same-agent"], self.ids(lambda d: d["stages"]["verify"].update(agent_id="\tAgent-B ")))
+
+    def test_check_with_no_result_creates_no_triage_requirement(self):
+        def fn(d):
+            d["checks"][0].pop("result", None)
+            d["stages"]["triage"] = {"disposition": "SKIPPED", "reason": "no result recorded"}
+        self.assertEqual([], self.ids(fn))
+
+    def test_failing_check_with_triage_run_is_accepted(self):
+        def fn(d):
+            d["checks"][0]["result"] = "fail"
+            d["stages"]["triage"] = {"disposition": "RAN", "role": "failure_triage_analyst", "model": "m", "agent_id": "agent-t", "execution_kind": "native_delegation"}
+        self.assertEqual([], self.ids(fn))
+
+    def test_provider_reasoning_only_verifier_is_allowed(self):
+        self.assertEqual([], self.ids(lambda d: d["stages"]["verify"].update(execution_kind="provider_reasoning_only")))
+
+    def test_mock_verifier_without_any_claim_is_not_rejected(self):
+        def fn(d):
+            d["completion_claimed"] = False
+            d["distinct_verifier_claimed"] = False
+            d["stages"]["verify"]["agent_id"] = d["stages"]["execute"]["agent_id"]
+            d["stages"]["verify"]["execution_kind"] = "mock"
+        self.assertEqual([], self.ids(fn))
 
     def test_all_violations_are_listed_not_just_first(self):
         def fn(d):

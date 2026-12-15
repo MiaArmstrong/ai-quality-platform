@@ -63,6 +63,7 @@ Stage ledger (agent-reported, not independently verified):
       "description": "unit test suite at head revision",
       "execution_kind": "mock",
       "target_executed": false,
+      "result": "pass",
       "output_location": "executor handoff artifact, section raw_output",
       "ran_in": {
         "repository": "example-org/example-service",

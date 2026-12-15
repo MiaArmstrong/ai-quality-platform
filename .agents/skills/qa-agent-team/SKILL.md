@@ -813,15 +813,15 @@ List all six stages every time so an omitted stage cannot be silent. On the reje
 3. For each `RAN` agent stage: the role, the model (an id or a tier name), an agent identifier, and the execution kind. State whether the verifier was a distinct agent from the executor.
 4. Execution kind per stage: `native_delegation` (a real separate agent was dispatched by the host), `provider_reasoning_only` (a provider returned reasoning without running target commands) or `mock` (a demonstration executor). `human_gate` is allowed only on `qa_signoff`: it records the human actor and the outcome (`approved` or `rejected`) instead of a model and agent id. A `qa_signoff` dispatched to an agent is never a human approval; do not record it as `human_gate`.
 5. Target repository and base/head revisions.
-6. Checks executed: what ran, whether it ran against the target at the head revision, its execution kind, and where its output can be found.
+6. Checks executed: what ran, whether it ran against the target at the head revision, its execution kind, where its output can be found, and optionally its `result` (`pass`, `fail` or `error`). Record `result` whenever it is known: a check with no `result` is treated as unknown and creates no triage requirement.
 7. Outstanding human decisions.
 
 ### Rules
 
-* Do not claim the team QA run is complete unless, per `qa.workflow.json`: `intake`, `execute` and `verify` are `RAN`; `qa_signoff` is `RAN` as a `human_gate`; `knowledge_closeout` is `RAN` when the sign-off was approved, or `SKIPPED` (sign-off rejected) when it was rejected; and `triage` is `RAN` if `execute` reported a failure. Also do not claim completion when no distinct verifier ran. Otherwise report the run as incomplete and name what is missing.
+* Do not claim the team QA run is complete unless, per `qa.workflow.json`: `intake`, `execute` and `verify` are `RAN`; `qa_signoff` is `RAN` as a `human_gate`; `knowledge_closeout` is `RAN` when the sign-off was approved, or `SKIPPED` (sign-off rejected) when it was rejected; and `triage` is `RAN` if `execute` reported a failure. Also do not claim completion when no distinct verifier ran, when `intake` or `verify` ran as `mock`, or when a check recorded `result` `fail` or `error` and `triage` did not RUN. Otherwise report the run as incomplete and name what is missing.
 * Mock or provider-only output is never described as an executed target check.
 * If roles could not be dispatched (no delegation, missing skill, no access), say so explicitly and name the blocked prerequisite. Do not fall back silently to a solo review presented as a team run.
-* A plain single-agent review stays supported. Label it as a single-agent review (`report_kind: single_agent_review`), do not present it as a team QA run, and keep the claims label and target revisions.
+* A plain single-agent review stays supported. Label it as a single-agent review (`report_kind: single_agent_review`), set `completion_claimed` to `false` (completion is defined over team stages, so the checker rejects a completion claim on a single-agent review), do not present it as a team QA run, and keep the claims label and target revisions.
 * Another agent's approval is not independent human approval. Outstanding human decisions stay listed.
 * Keep these rules generic. Do not branch on repository names.
 
@@ -833,7 +833,9 @@ The ledger shape is defined by `.agents/schemas/qa-team-report-ledger.v1.schema.
 
 Limits of the checker:
 
-* The v1 ledger has no field that expresses a failing check, so "triage SKIPPED although execute reported a failure" **cannot be checked**. This is a schema gap.
+* "Execute reported a failure" is defined from the ledger as: any check with `result` `fail` or `error`. A check with no `result` is unknown and creates no triage requirement, so an agent that omits `result` also avoids the triage rule. The checker cannot see a failure the ledger does not record.
+* A ledger must be the only ledger in the report. Duplicate JSON keys are rejected, and any fenced block (backtick or tilde fence, any language tag) whose content is a ledger counts toward the one-ledger limit. A ledger hidden only inside an HTML comment is not detected.
+* Abbreviated and full revisions are compared by prefix, and repository names are compared exactly (case-sensitive).
 * Prose is not parsed, with one narrow exception: a line outside the block of the form `Completion claimed: yes|no` must agree with `completion_claimed` in the JSON. State that line in the prose rendering if you give one.
 * Base equal to head, a completion claim with no checks recorded (acceptable for a documentation-only change), and text after the ledger block are reported as warnings, not rejections.
 

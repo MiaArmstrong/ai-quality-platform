@@ -79,8 +79,9 @@ Consequences:
   mismatch, and similar). It enforces nothing automatically: it runs only when
   someone invokes it, and CI runs only its tests on synthetic fixtures, never on
   real reports. A pass means a report is internally consistent, not that the
-  stages ran. The v1 ledger cannot express a failing check, so "triage skipped
-  although execute failed" is not checkable (a schema gap).
+  stages ran. A check may record `result` (`pass`, `fail`, `error`); a completion
+  claim with a failing check and triage not run is rejected. A check with no
+  `result` is treated as unknown and creates no triage requirement.
 - The host-invocation evaluation procedure and the deferred live capture
   experiment are tracked in #59. No live capture result is claimed.
 

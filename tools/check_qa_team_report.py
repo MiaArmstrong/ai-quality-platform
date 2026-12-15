@@ -16,10 +16,20 @@ Exit codes: 0 pass, 1 reject, 2 unreadable input or usage error.
 
 Rules are generic. None branches on repository names.
 
+Documented behaviour:
+- A check's optional `result` (pass, fail, error) drives rule
+  completion-failure-without-triage. A check with NO result is treated as unknown:
+  it creates no triage requirement. Only a recorded fail or error does.
+- Revisions are compared by prefix, so an abbreviated id equals a full id that
+  starts with it. This does not resolve ambiguity between commits.
+- Repository names are compared exactly (case-sensitive, no normalisation).
+- Agent ids are compared after strip() and casefold().
+- Duplicate JSON object keys are rejected (ledger-duplicate-key), because
+  parsers disagree about which duplicate wins.
+
 Not mechanically checkable (documented, not implemented):
-- "triage SKIPPED although execute reported a failure": the v1 ledger has no
-  field that expresses a failing check (checks carry no result), so a failure
-  cannot be detected. This is a schema gap, not a passed rule.
+- A ledger that is only inside an HTML comment, or in a fence whose content is
+  not parseable JSON and not tagged json, is not detected as a ledger.
 - prose that disagrees with the JSON block, except one narrow case: a line of the
   form `Completion claimed: yes|no|true|false` outside the block (rule
   prose-completion-disagrees). Free-form prose is not parsed.
@@ -69,14 +79,53 @@ class Result:
 
 # ---------------------------------------------------------------- extraction
 
-_FENCE_OPEN = re.compile(r"^ {0,3}(`{3,})\s*(\S*)\s*$")
+LEDGER_SCHEMA_VERSION = "qa-team-report-ledger/v1"
+_FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
+class DuplicateKeyError(ValueError):
+    pass
+
+
+def _no_duplicate_pairs(pairs):
+    seen: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in seen:
+            raise DuplicateKeyError(f"duplicate key {key!r}")
+        seen[key] = value
+    return seen
+
+
+def parse_json(text: str) -> Any:
+    """json.loads that rejects duplicate keys. Raises ValueError or RecursionError."""
+    return json.loads(text, object_pairs_hook=_no_duplicate_pairs)
+
+
+def _parse_failure(exc: BaseException) -> Finding:
+    if isinstance(exc, DuplicateKeyError):
+        return Finding("ledger-duplicate-key", f"ledger JSON has a {exc}; parsers disagree about which duplicate wins")
+    if isinstance(exc, RecursionError):
+        return Finding("ledger-json-invalid", "ledger JSON is nested too deeply to parse")
+    if isinstance(exc, json.JSONDecodeError):
+        return Finding("ledger-json-invalid", f"invalid JSON: {exc.msg} (line {exc.lineno})")
+    return Finding("ledger-json-invalid", f"invalid JSON: {exc}")
+
+
+def _looks_like_ledger(content: str) -> bool:
+    try:
+        doc = json.loads(content)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(doc, dict) and doc.get("schema_version") == LEDGER_SCHEMA_VERSION
 
 
 def extract_ledger_blocks(text: str) -> tuple[list[str], list[str], bool, bool]:
-    """Return (json_blocks, prose_lines, unterminated, ends_with_block).
+    """Return (ledger_candidate_blocks, prose_lines, unterminated, ends_with_block).
 
-    Only fences tagged `json` count as ledger blocks. Fences of other languages
-    are skipped and their content is not treated as prose.
+    Fences are ``` or ~~~; the language is the first word of the info string
+    (CommonMark). A block is a ledger candidate when it is tagged `json` or when,
+    under any other tag, its content parses as an object whose schema_version is
+    the ledger version. Content of other fences is not treated as prose.
     """
     blocks: list[str] = []
     prose: list[str] = []
@@ -86,12 +135,14 @@ def extract_ledger_blocks(text: str) -> tuple[list[str], list[str], bool, bool]:
     last_block_end = -1
     while i < len(lines):
         match = _FENCE_OPEN.match(lines[i])
-        if not match:
+        info = match.group(2).strip() if match else ""
+        if not match or (match.group(1)[0] == "`" and "`" in match.group(2)):
             prose.append(lines[i])
             i += 1
             continue
-        fence, tag = match.group(1), match.group(2).lower()
-        close = re.compile(r"^ {0,3}`{%d,}\s*$" % len(fence))
+        fence = match.group(1)
+        tag = (info.split() or [""])[0].lower()
+        close = re.compile(r"^ {0,3}%s{%d,}\s*$" % (re.escape(fence[0]), len(fence)))
         j = i + 1
         while j < len(lines) and not close.match(lines[j]):
             j += 1
@@ -99,8 +150,9 @@ def extract_ledger_blocks(text: str) -> tuple[list[str], list[str], bool, bool]:
             if tag == "json":
                 unterminated = True
             break
-        if tag == "json":
-            blocks.append("\n".join(lines[i + 1 : j]))
+        content = "\n".join(lines[i + 1 : j])
+        if tag == "json" or _looks_like_ledger(content):
+            blocks.append(content)
             last_block_end = j
         i = j + 1
     trailing = [ln for ln in lines[last_block_end + 1 :] if ln.strip()] if last_block_end >= 0 else []
@@ -193,7 +245,7 @@ def rule_verifier_not_run(ledger):
 def _agent_ids(ledger):
     execute, verify = _stage(ledger, "execute"), _stage(ledger, "verify")
     if _ran(execute) and _ran(verify) and execute.get("agent_id") and verify.get("agent_id"):
-        return execute["agent_id"], verify["agent_id"]
+        return execute["agent_id"].strip().casefold(), verify["agent_id"].strip().casefold()
     return None
 
 
@@ -276,12 +328,36 @@ def rule_single_agent_completion_claim(ledger):
     return []
 
 
+def rule_completion_mock_stage(ledger):
+    if ledger.get("report_kind") != "team_qa":
+        return []
+    out = []
+    completion = _completion(ledger)
+    intake, verify = _stage(ledger, "intake"), _stage(ledger, "verify")
+    if completion and _ran(intake) and intake.get("execution_kind") == "mock":
+        out.append(Finding("completion-mock-stage", "completion claimed but intake ran as mock (a demonstration executor)"))
+    if (completion or ledger.get("distinct_verifier_claimed") is True) and _ran(verify) and verify.get("execution_kind") == "mock":
+        out.append(Finding("completion-mock-stage", "completion or a distinct verifier is claimed but verify ran as mock (a demonstration executor)"))
+    return out
+
+
+def rule_completion_failure_without_triage(ledger):
+    if not _completion(ledger) or ledger.get("report_kind") != "team_qa":
+        return []
+    failing = [i for i, c in enumerate(ledger.get("checks") or []) if c.get("result") in ("fail", "error")]
+    if failing and not _ran(_stage(ledger, "triage")):
+        return [Finding("completion-failure-without-triage", f"completion claimed but check(s) {failing} have result fail or error and triage is {_stage(ledger, 'triage').get('disposition')}, not RAN")]
+    return []
+
+
 LEDGER_RULES: tuple[Rule, ...] = (
     rule_completion_stage_not_run,
     rule_completion_triage_blocked,
     rule_completion_signoff_not_human,
     rule_completion_closeout_mismatch,
     rule_completion_nontarget_execute,
+    rule_completion_mock_stage,
+    rule_completion_failure_without_triage,
     rule_verifier_not_run,
     rule_verifier_same_agent,
     rule_verifier_claim_contradicts_agents,
@@ -312,8 +388,8 @@ def ledger_warnings(ledger, ends_with_block: bool | None = None) -> list[Finding
     base, head = target.get("base_revision"), target.get("head_revision")
     if base and head and _same_revision(base, head):
         out.append(Finding("base-equals-head", "base and head revisions are the same, so the reviewed diff is empty (a stale or copied revision?)"))
-    if _completion(ledger) and not ledger.get("checks"):
-        out.append(Finding("completion-without-checks", "completion claimed with no checks recorded; fine for a documentation-only change, but no target check is claimed to have run"))
+    if _completion(ledger) and not any(c.get("target_executed") is True for c in ledger.get("checks") or []):
+        out.append(Finding("completion-without-checks", "completion claimed but no check has target_executed true; fine for a documentation-only change, but no target check is claimed to have run"))
     if ends_with_block is False:
         out.append(Finding("ledger-not-at-end", "the report should end with the ledger block; text follows it"))
     return out
@@ -344,11 +420,12 @@ def check_ledger(ledger: Any, prose_lines: list[str] | None = None, ends_with_bl
 
 
 def check_text(text: str, bare_json: bool = False) -> Result:
+    text = text.lstrip("\ufeff")
     if bare_json:
         try:
-            ledger = json.loads(text)
-        except json.JSONDecodeError as exc:
-            return Result([Finding("ledger-json-invalid", f"invalid JSON: {exc.msg} (line {exc.lineno})")])
+            ledger = parse_json(text)
+        except (ValueError, RecursionError) as exc:
+            return Result([_parse_failure(exc)])
         return check_ledger(ledger)
     blocks, prose, unterminated, ends = extract_ledger_blocks(text)
     if unterminated:
@@ -358,14 +435,14 @@ def check_text(text: str, bare_json: bool = False) -> Result:
     if len(blocks) > 1:
         return Result([Finding("ledger-block-multiple", f"{len(blocks)} fenced json blocks found; exactly one ledger is allowed")])
     try:
-        ledger = json.loads(blocks[0])
-    except json.JSONDecodeError as exc:
-        return Result([Finding("ledger-json-invalid", f"ledger block is not valid JSON: {exc.msg} (line {exc.lineno})")])
+        ledger = parse_json(blocks[0])
+    except (ValueError, RecursionError) as exc:
+        return Result([_parse_failure(exc)])
     return check_ledger(ledger, prose, ends)
 
 
 def check_file(path: Path) -> Result:
-    text = Path(path).read_text(encoding="utf-8")
+    text = Path(path).read_text(encoding="utf-8-sig")
     return check_text(text, bare_json=Path(path).suffix.lower() == ".json")
 
 
