@@ -50,3 +50,29 @@ economy-tier evaluation while retaining `qa-provider-demo` as the
 deterministic-intake regression baseline. Its tool can dispatch real provider
 calls only under separate human authorization; no economy-tier evaluation
 result is claimed (see the Provider Execution page).
+
+## Host limitation: native-host QA Agent Team runs
+
+Repository controls (workflow definitions, the orchestration runtime, schemas and
+checks) apply only after a run enters them. They cannot intercept a host
+conversation that never enters the workflow, so an explicit team QA request can
+still become a single-agent review in the host application. The root cause of
+that non-entry in the original incident (#13) is **UNKNOWN**.
+
+Consequences:
+
+- #13 acceptance criteria 1-3 (skill/workflow activation recorded before review;
+  dispatch evidence for intake, execution and a distinct verifier) remain
+  **unmet for native-host runs**. They are blocked on host capability. They are
+  not re-scoped or dropped.
+- As a labeled mitigation, every team QA report ends with a stage ledger (see the
+  `qa-agent-team` skill and `.agents/schemas/qa-team-report-ledger.v1.schema.json`).
+  The ledger is written by the reporting agent and is labeled
+  `agent-reported, not independently verified`. It is a claim, not evidence, and
+  does not close the criteria above.
+- An offline checker for overclaiming reports is tracked in #58. A pass would mean
+  a report is internally consistent, not that the stages ran.
+- The host-invocation evaluation procedure and the deferred live capture
+  experiment are tracked in #59. No live capture result is claimed.
+
+Design history: `docs/design/issue-13-*.md`.

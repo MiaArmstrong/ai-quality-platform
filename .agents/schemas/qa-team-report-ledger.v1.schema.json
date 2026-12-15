@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "qa-team-report-ledger/v1",
+  "title": "QA Agent Team report stage ledger",
+  "description": "Machine-checkable SHAPE of the stage ledger that ends a QA Agent Team report (see .agents/skills/qa-agent-team/SKILL.md). Every ledger is an agent-written claim, not evidence, and must carry the claims label. This schema checks structure only. The cross-field honesty rules (no completion claim with a SKIPPED/BLOCKED required stage, a distinct verifier, mock or provider-only output never labeled as an executed target check) are enforced by the offline report checker tracked in issue #58, not here. A schema pass does not mean the stages ran.",
+  "type": "object",
+  "required": ["schema_version", "claims_label", "report_kind", "completion_claimed", "target", "checks", "outstanding_human_decisions"],
+  "properties": {
+    "schema_version": {"const": "qa-team-report-ledger/v1"},
+    "claims_label": {"const": "agent-reported, not independently verified"},
+    "report_kind": {"enum": ["team_qa", "single_agent_review"]},
+    "completion_claimed": {"type": "boolean"},
+    "distinct_verifier_claimed": {"type": "boolean", "description": "Claim that the adversarial verifier was a different agent from the executor. Cross-checked against stage agent_id values by #58."},
+    "target": {
+      "type": "object",
+      "required": ["repository", "base_revision", "head_revision"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "base_revision": {"$ref": "#/$defs/revision"},
+        "head_revision": {"$ref": "#/$defs/revision"}
+      },
+      "additionalProperties": false
+    },
+    "stages": {
+      "type": "object",
+      "description": "Keyed by stage id from .agents/workflows/qa.workflow.json. Required stages: intake, execute, verify, qa_signoff, knowledge_closeout. Conditional stage: triage (SKIPPED with a reason when no failure needs triage). Every key must be present so a missing stage cannot be silent.",
+      "required": ["intake", "execute", "verify", "triage", "qa_signoff", "knowledge_closeout"],
+      "properties": {
+        "intake": {"$ref": "#/$defs/stage"},
+        "execute": {"$ref": "#/$defs/stage"},
+        "verify": {"$ref": "#/$defs/stage"},
+        "triage": {"$ref": "#/$defs/stage"},
+        "qa_signoff": {"$ref": "#/$defs/stage"},
+        "knowledge_closeout": {"$ref": "#/$defs/stage"}
+      },
+      "additionalProperties": false
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["description", "execution_kind", "target_executed", "output_location"],
+        "properties": {
+          "description": {"type": "string", "minLength": 1},
+          "execution_kind": {"$ref": "#/$defs/execution_kind"},
+          "target_executed": {"type": "boolean", "description": "Claim that the check ran against the target repository at the stated head revision."},
+          "output_location": {"type": "string", "minLength": 1}
+        },
+        "additionalProperties": false
+      }
+    },
+    "outstanding_human_decisions": {"type": "array", "items": {"type": "string", "minLength": 1}}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"report_kind": {"const": "team_qa"}}, "required": ["report_kind"]},
+      "then": {"required": ["stages", "distinct_verifier_claimed"]}
+    }
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "revision": {"type": "string", "pattern": "^[0-9a-f]{7,64}$"},
+    "execution_kind": {"enum": ["native_delegation", "provider_reasoning_only", "mock"]},
+    "stage": {
+      "type": "object",
+      "required": ["disposition"],
+      "properties": {
+        "disposition": {"enum": ["RAN", "SKIPPED", "BLOCKED"]},
+        "reason": {"type": "string", "minLength": 1, "description": "Why the stage was SKIPPED, or the BLOCKED prerequisite."},
+        "role": {"type": "string", "minLength": 1},
+        "model": {"type": "string", "minLength": 1},
+        "agent_id": {"type": "string", "minLength": 1},
+        "execution_kind": {"$ref": "#/$defs/execution_kind"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"disposition": {"const": "RAN"}}, "required": ["disposition"]},
+          "then": {"required": ["role", "model", "agent_id", "execution_kind"]}
+        },
+        {
+          "if": {"properties": {"disposition": {"enum": ["SKIPPED", "BLOCKED"]}}, "required": ["disposition"]},
+          "then": {"required": ["reason"]}
+        }
+      ],
+      "additionalProperties": false
+    }
+  }
+}
