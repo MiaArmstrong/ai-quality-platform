@@ -783,6 +783,52 @@ Serialize:
 * stateful workflows sharing the same fixture/environment
 * release checks known to contend
 
+## Stage ledger and reporting rules
+
+Every team QA report (mode `qa`) ends with a **stage ledger**, given as a JSON block that conforms to `.agents/schemas/qa-team-report-ledger.v1.schema.json`, optionally preceded by a prose rendering. The ledger is defined for `qa` mode only for now; `automate` mode reports do not need one yet. The ledger is written by the reporting agent. It is a **claim, not evidence**, and must carry this exact label:
+
+`agent-reported, not independently verified`
+
+A reader must not treat the ledger as proof that any stage ran. Repository controls cannot observe a host conversation that never entered the workflow (see the Agent System wiki page and `docs/design/issue-13-*.md`).
+
+### Stage names
+
+Use the workflow node ids from `.agents/workflows/qa.workflow.json` (the Step Classification and Failure Analysis steps of the flow above map onto the `intake` and `triage` nodes):
+
+| Stage id | Step | Required |
+| --- | --- | --- |
+| `intake` | QA Intake | required |
+| `execute` | Execution | required |
+| `verify` | Adversarial Verification | required |
+| `triage` | Failure triage | conditional (SKIPPED with a reason when no failure needs triage) |
+| `qa_signoff` | Human sign-off (a human gate) | required |
+| `knowledge_closeout` | Knowledge closeout | conditional (runs only after an approved sign-off; otherwise SKIPPED, sign-off rejected) |
+
+List all six stages every time so an omitted stage cannot be silent. On the rejected path (`qa_signoff` rejected, `knowledge_closeout` SKIPPED with that reason) the run can still be complete, because the workflow goes from a rejected sign-off straight to completion.
+
+### Ledger contents
+
+1. Label: `agent-reported, not independently verified`.
+2. Per stage, a disposition: `RAN`, `SKIPPED (reason)` or `BLOCKED (prerequisite)`.
+3. For each `RAN` agent stage: the role, the model (an id or a tier name), an agent identifier, and the execution kind. State whether the verifier was a distinct agent from the executor.
+4. Execution kind per stage: `native_delegation` (a real separate agent was dispatched by the host), `provider_reasoning_only` (a provider returned reasoning without running target commands) or `mock` (a demonstration executor). `human_gate` is allowed only on `qa_signoff`: it records the human actor and the outcome (`approved` or `rejected`) instead of a model and agent id. A `qa_signoff` dispatched to an agent is never a human approval; do not record it as `human_gate`.
+5. Target repository and base/head revisions.
+6. Checks executed: what ran, whether it ran against the target at the head revision, its execution kind, and where its output can be found.
+7. Outstanding human decisions.
+
+### Rules
+
+* Do not claim the team QA run is complete unless, per `qa.workflow.json`: `intake`, `execute` and `verify` are `RAN`; `qa_signoff` is `RAN` as a `human_gate`; `knowledge_closeout` is `RAN` when the sign-off was approved, or `SKIPPED` (sign-off rejected) when it was rejected; and `triage` is `RAN` if `execute` reported a failure. Also do not claim completion when no distinct verifier ran. Otherwise report the run as incomplete and name what is missing.
+* Mock or provider-only output is never described as an executed target check.
+* If roles could not be dispatched (no delegation, missing skill, no access), say so explicitly and name the blocked prerequisite. Do not fall back silently to a solo review presented as a team run.
+* A plain single-agent review stays supported. Label it as a single-agent review (`report_kind: single_agent_review`), do not present it as a team QA run, and keep the claims label and target revisions.
+* Another agent's approval is not independent human approval. Outstanding human decisions stay listed.
+* Keep these rules generic. Do not branch on repository names.
+
+### Machine-checkable shape
+
+The ledger shape is defined by `.agents/schemas/qa-team-report-ledger.v1.schema.json`, with an incomplete-run example at `tests/fixtures/qa_team_report_ledger.example.v1.json` and a complete approved-run example at `tests/fixtures/qa_team_report_ledger.complete.example.v1.json`. The schema checks **shape only**. The honesty rules above (completion versus blocked stages, distinct verifier, mock labeling) will be checked by the offline report checker planned in #58; until then nothing enforces them. Each check may carry `ran_in` (repository and revision where it actually ran) so that checker can detect a workspace/target mismatch. Even a checker pass means the report is internally consistent, not that the stages ran.
+
 ## Evidence rule
 
 Agents return evidence, not just verdicts.
