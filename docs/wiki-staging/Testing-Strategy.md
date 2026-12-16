@@ -250,9 +250,13 @@ table structure (`md-tables`) and `git diff --check` for the PR range (`diff-che
 A reviewer can run it instead of repeating the author's claim. `diff-check` uses the
 Python standard library and the git binary only; `md-links` and `md-tables` also need
 `markdown-it-py` (`requirements-dev.txt`, CommonMark plus GFM tables) and exit 2 with
-`markdown_parser_missing` when it is not installed. The parser is imported from the
-interpreter's own packages, never from the repository being checked, and its version
-is recorded in `tool_versions`. Commands use fixed argument lists, no shell. The tool
+`markdown_parser_missing` when it is not installed. The tool never adds the
+checked repository to the import path, and the parser version is recorded in
+`tool_versions`. Python can still import from the repository when started with
+`PYTHONPATH=.` or an empty `PYTHONPATH` element, or with `-m` from inside the
+checkout, so run it as `python -I tools/reproduce_claims.py ... --repo <checkout>`
+from a trusted copy of the tool. A whole run has no time budget: each file is bounded,
+but many large hostile files can add up to minutes. Commands use fixed argument lists, no shell. The tool
 itself writes nothing and makes no network connection; git is resolved to an
 absolute path outside the repository, replacement objects, lazy fetching and network
 protocols are disabled, and partial clones are refused (exit 2, `partial_clone`).
@@ -283,10 +287,13 @@ What is checked:
 
 - `md-links` covers every `*.md` file at head (or `--paths`), and reports the PR's
   changed files as a separate subset. It recognises inline links, images, reference
-  links and definitions, autolinks and external-URL `<a href>` / `<img src>` tags; it
+  links and definitions, autolinks and external-URL `<a href>` / `<img src>` tags
+  (attribute values may contain `>`; closed comments are removed first); it
   does not claim to check "all links". File targets and images must exist in the head
   tree; `#fragment` anchors are checked against ATX and setext headings (GitHub slug
-  rule, duplicates numbered). Undefined reference labels, empty destinations and links
+  rule, duplicates numbered; an image or tag in a heading adds no text, so
+  `# ![Logo](l.png) Project` is `#-project`). A footnote definition (`[^1]: ...`) is read
+  as ordinary text, so its links are checked. Undefined reference labels, empty destinations and links
   that leave the repository are defects. A link that differs from a tree path only by
   letter case is a warning, not a defect.
 - `md-tables` finds GFM tables as the parser sees them, including tables inside lists
@@ -294,7 +301,11 @@ What is checked:
   as "not a table in GFM"; body rows with a different cell count than the header are
   flagged although GFM tolerates them. Cells are recounted from the source line, where
   an unescaped pipe splits a cell even inside a code span (as on GitHub). Pipe-separated
-  text with no delimiter row is not treated as a table.
+  text with no delimiter row is not treated as a table. Three shapes that render as
+  plain text are reported as unsupported: a delimiter row inside an HTML block
+  (`table_in_html_block`), one that starts a paragraph, for example after a blank line
+  under the header (`orphan_delimiter_row`), and a line of only pipes, dashes, colons
+  and spaces that is not a valid delimiter row (`malformed_delimiter_row`).
 - `diff-check` runs `git diff --check` on `base...head` with attributes read from the
   head tree and `core.whitespace` pinned, so untracked `.gitattributes` and local or
   global git configuration cannot hide a defect. Attributes committed in the PR do
@@ -313,12 +324,16 @@ parser rejected (for example a space in the destination), a reference label that
 contains markup or that is defined but not resolved by the parser, a line that looks
 like a reference definition but is still text, fragments on non-Markdown, symlink or
 submodule targets, an anchor that is missing from a file with raw HTML `id`/`name`
-anchors, code fences and HTML comments that are never closed, nesting beyond the
+anchors, code fences, HTML comments and `<pre>`/`<script>`/`<style>`/`<textarea>` blocks that
+are never closed, nesting beyond the
 parser limit (`nesting_limit_reached`), files over 200,000 bytes (`file_too_large`,
 because parse time grows with size) and files that are not UTF-8. A footnote's indented
 continuation paragraph is parsed as indented code, so its links are not read: a file
-with footnotes and an indented block containing `[` reports
-`footnote_continuation_not_scanned`. Code spans, code blocks, `<pre>` blocks and
+with footnotes and an indented block containing `[` or `|` reports
+`footnote_continuation_not_scanned` (once per file, from md-links and md-tables).
+Listings are capped at 200 items per file and kind; a cap shortens the listing only:
+`defect_count` stays exact, one `findings_truncated` warning summarises the rest, and
+the exit status is unchanged. Code spans, code blocks, `<pre>` blocks and
 HTML comments are never links. Prose such as `a[0][1]` is reported as an
 undefined-reference defect (it is a reference link whose label is not defined). Not
 detected: anything the parser itself handles differently from GitHub (the tool follows

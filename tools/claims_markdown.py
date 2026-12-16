@@ -18,16 +18,24 @@ and it fails towards `unsupported`, never towards silence:
   A header/delimiter pair that does not match is reported as "not a table in GFM",
   also when the parser alone would have accepted it.
 - Raw HTML links and images (`<a href>`, `<img src>`), which are not Markdown links.
-- Constructs the parser silently swallows: fences and comments that are never closed,
-  nesting beyond the parser's limit, and footnote continuation paragraphs.
+- Footnote definitions. `[^1]: text` is a reference definition in CommonMark and would
+  swallow the line, links included; the block "reference" rule is wrapped so that a line
+  starting with `[^` stays a paragraph and its links are checked.
+- Table shapes that render as text (delimiter row in an HTML block, orphan or malformed
+  delimiter rows), reported as unsupported.
+- Constructs the parser silently swallows: fences, comments and raw-text HTML blocks
+  that are never closed, nesting beyond the parser's limit, and footnote continuation
+  paragraphs.
+- Listings are capped per file; the cap shortens what is listed, never the defect count.
 
 Line numbers come from the parser's block `map` plus the line breaks inside the
 paragraph, so they are exact for ordinary text; for a link inside a code span that
 wraps lines the block's start line is the worst case.
 
-Never imported from the repository being checked: the parser comes from the
-interpreter's own site-packages, and the checked repository is only ever read through
-git objects.
+The checked repository is only ever read through git objects and is never added to the
+import path by this code. Python can still import from it when the tool is started with
+PYTHONPATH containing "." or an empty element, or with `-m` from inside the checkout;
+run it as `python -I tools/reproduce_claims.py`.
 """
 from __future__ import annotations
 
@@ -53,13 +61,18 @@ ESCAPED, OTHER = "\x00", "\x01"
 MARKER_CHARS = ESCAPED + OTHER
 
 SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]+:")
-HTML_LINK_RE = re.compile(
-    r"<(?:a|img)\s[^>]{0,500}?\b(?:href|src)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'>]+))", re.I)
-HTML_ANCHOR_RE = re.compile(r"<[a-zA-Z][^>]{0,300}?\b(?:id|name)\s*=", re.I)
+# an <a ...> or <img ...> tag: quoted attribute values may contain ">" (bounded: no unbounded rescans)
+HTML_TAG_RE = re.compile(r"<(a|img)\b((?:\"[^\"]*\"|'[^']*'|[^>\"']){0,1500})>", re.I)
+HTML_ATTR_RE = re.compile(r"([^\s\"'<>/=]+)(?:\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+)))?")
+HTML_ANCHOR_RE = re.compile(r"<[a-zA-Z](?:\"[^\"]*\"|'[^']*'|[^>\"']){0,1500}?(?<![\w:-])(?:id|name)\s*=", re.I)
 HTML_TABLE_RE = re.compile(r"<table\b", re.I)
-RAW_TEXT_BLOCK_RE = re.compile(r"^\s*(?:<!|<\?|<(?:pre|script|style|textarea)(?=[\s>]|$))", re.I)
-REFERENCE_ATTEMPT_RE = re.compile(r"\[([^\[\]]*)\]\[([^\[\]]*)\]")
+HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+RAW_TEXT_OPEN_RE = re.compile(r"^\s*<(pre|script|style|textarea)(?=[\s>]|$)", re.I)
+OTHER_SPECIAL_BLOCK_RE = re.compile(r"^\s*(?:<!|<\?)")
+# one level of nested brackets is allowed inside the first label: [[1]][ref], [a [b] c][ref]
+REFERENCE_ATTEMPT_RE = re.compile(r"\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\[([^\[\]]*)\]")
 DEFINITION_LIKE_RE = re.compile(r"^[ \t]*\[(?!\^)[^\[\]" + MARKER_CHARS + r"]+\]:", re.M)
+LOOSE_DELIMITER_RE = re.compile(r"^[ \t]*[|:\- \t]*-[|:\- \t]*$")
 DELIM_CELL_RE = re.compile(r"^:?-+:?$")
 CONTAINER_PREFIX_RE = re.compile(r"^[ \t]*(?:>[ \t]?|(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$))")
 FOOTNOTE_DEFINITION_RE = re.compile(r"^ {0,3}\[\^[^\]\s]+\]:", re.M)
@@ -89,7 +102,10 @@ class ParsedDoc:
     tables: list[TableResult] = field(default_factory=list)
     html_tables: list[int] = field(default_factory=list)
     notes: list[tuple[int, str, str]] = field(default_factory=list)  # (line, reason, detail), both commands
-    link_notes: list[tuple[int, str, str]] = field(default_factory=list)  # md-links only
+    footnote_notes: list[tuple[int, str, str]] = field(default_factory=list)  # both commands, not anchors
+    table_notes: list[tuple[int, str, str]] = field(default_factory=list)  # md-tables only
+    hidden_link_defects: int = 0  # defects found but not listed (per-file listing cap); still counted
+    hidden_table_defects: int = 0
 
     @property
     def anchors_unprovable(self) -> bool:
@@ -106,14 +122,30 @@ def load_parser() -> tuple[Any, str]:
     try:
         import markdown_it
         from markdown_it import MarkdownIt
-    except ImportError as exc:  # noqa: PERF203
+    except (ImportError, SystemExit) as exc:  # a broken package may even call sys.exit
         raise Prerequisite("markdown_parser_missing") from exc
     parser = MarkdownIt("commonmark", {"maxNesting": MAX_NESTING, "store_labels": True})
     parser.enable("table")
+    _skip_footnote_definitions(parser)
     parser.disable("text_join")  # keeps escapes and entities as separate tokens
     parser.validateLink = lambda url: True  # never drop a link because of its scheme
     parser.normalizeLink = lambda url: url  # destinations stay as written (after unescaping)
     return parser, str(getattr(markdown_it, "__version__", "unknown"))
+
+
+def _skip_footnote_definitions(parser: Any) -> None:
+    """CommonMark reads `[^1]: text` as a link reference definition and consumes the whole
+    line, links included. Footnotes are not part of CommonMark, so a line that starts with
+    `[^` is left to the paragraph rule instead; its inline links are then checked."""
+    original = parser.block.ruler.__rules__[parser.block.ruler.__find__("reference")].fn
+
+    def reference(state: Any, start_line: int, end_line: int, silent: bool) -> bool:
+        pos = state.bMarks[start_line] + state.tShift[start_line]
+        if state.src.startswith("[^", pos):
+            return False
+        return original(state, start_line, end_line, silent)
+
+    parser.block.ruler.at("reference", reference, {"alt": []})
 
 
 def split_lines(text: str) -> list[str]:
@@ -184,13 +216,29 @@ class _Extractor:
         self.used: set[str] = set()
         self.refs: dict[str, Any] = {}
         self.max_level = 0
-        self.problems = 0  # unsupported link-like items seen (listed up to MAX_LISTED_PER_FILE)
+        self.unsupported_seen = 0  # unsupported link-like items (listed up to MAX_LISTED_PER_FILE)
+        self.defects_seen = 0  # undefined references (listed up to MAX_LISTED_PER_FILE, always counted)
         self.table_findings = 0
+        self.notes_seen = 0
+        self.has_footnotes = FOOTNOTE_DEFINITION_RE.search(text) is not None  # once per file
+        self.footnote_noted = False
 
     def problem(self, item: LinkItem) -> None:
-        self.problems += 1
-        if self.problems <= MAX_LISTED_PER_FILE:
+        if item.problem == "undefined_reference":  # a defect: shorten the listing, never the count
+            self.defects_seen += 1
+            if self.defects_seen <= MAX_LISTED_PER_FILE:
+                self.doc.links.append(item)
+            else:
+                self.doc.hidden_link_defects += 1
+            return
+        self.unsupported_seen += 1
+        if self.unsupported_seen <= MAX_LISTED_PER_FILE:
             self.doc.links.append(item)
+
+    def note(self, line: int, reason: str, detail: str, table: bool = False) -> None:
+        self.notes_seen += 1
+        if self.notes_seen <= MAX_LISTED_PER_FILE:
+            (self.doc.table_notes if table else self.doc.notes).append((line, reason, detail))
 
     def run(self) -> ParsedDoc:
         env: dict[str, Any] = {}
@@ -216,13 +264,12 @@ class _Extractor:
         for key, ref in self.refs.items():  # definitions that no link uses still name a target
             if not key.startswith("^") and key not in self.used:
                 self.doc.links.append(LinkItem((ref.get("map") or [0])[0] + 1, "definition", ref["href"]))
-        if self.problems > MAX_LISTED_PER_FILE:
+        if self.unsupported_seen > MAX_LISTED_PER_FILE:
             self.doc.links.append(LinkItem(
                 0, "inline", None, "unparsed_link_items_truncated",
-                f"{self.problems - MAX_LISTED_PER_FILE} more unparsed link-like items in this file are not listed"))
-        if self.table_findings > MAX_LISTED_PER_FILE:
-            self.doc.notes.append((0, "table_findings_truncated",
-                                   f"{self.table_findings - MAX_LISTED_PER_FILE} more table findings in this file are not listed"))
+                f"{self.unsupported_seen - MAX_LISTED_PER_FILE} more unparsed link-like items in this file are not listed"))
+        if self.notes_seen > MAX_LISTED_PER_FILE:
+            self.doc.notes.append((0, "notes_truncated", f"{self.notes_seen - MAX_LISTED_PER_FILE} more notes in this file are not listed"))
         if self.max_level >= MAX_NESTING - 2:
             self.doc.notes.append((0, "nesting_limit_reached",
                                    f"nesting reaches the parser limit ({MAX_NESTING}); content beyond it is dropped by the parser"))
@@ -296,6 +343,8 @@ class _Extractor:
                 line_at(m.start()), "inline", None, "unparseable_link_destination",
                 "the parser did not accept this inline link (for example a space in the destination)"))
         for m in REFERENCE_ATTEMPT_RE.finditer(flat):
+            if m.group(1).startswith("^") or m.group(2).startswith("^"):
+                continue  # footnote references such as Claim[^1][^2] or [text][^1]
             label = m.group(2) if m.group(2) else m.group(1)
             if not label.strip():
                 continue
@@ -319,48 +368,69 @@ class _Extractor:
                 "line looks like a reference definition but the parser kept it as text"))
 
     def html(self, content: str, line: int, block: bool = False) -> None:
+        for m in HTML_COMMENT_RE.finditer(content):  # closed comments are not content; keep line breaks
+            content = content[:m.start()] + re.sub(r"[^\n]", " ", m.group(0)) + content[m.end():]
         if HTML_ANCHOR_RE.search(content):
             self.doc.html_anchor = True
         if HTML_TABLE_RE.search(content):
             self.doc.html_tables.append(line)
-        for m in HTML_LINK_RE.finditer(content):
-            value = next((g for g in m.groups() if g is not None), "")
-            at = line + content.count("\n", 0, m.start())
-            if SCHEME_RE.match(value) or value.startswith("//"):
-                self.doc.links.append(LinkItem(at, "html", value))  # external: counted, never fetched
-            else:
-                self.problem(LinkItem(at, "html", None, "html_link", "raw HTML link or image tag"))
+        for tag in HTML_TAG_RE.finditer(content):
+            at = line + content.count("\n", 0, tag.start())
+            for attr in HTML_ATTR_RE.finditer(tag.group(2)):
+                name = attr.group(1).lower()
+                if name != ("href" if tag.group(1).lower() == "a" else "src"):
+                    continue
+                value = next((g for g in attr.groups()[1:] if g is not None), "")
+                if SCHEME_RE.match(value) or value.startswith("//"):
+                    self.doc.links.append(LinkItem(at, "html", value))  # external: counted, never fetched
+                else:
+                    self.problem(LinkItem(at, "html", None, "html_link", "raw HTML link or image tag"))
+                break
         if block:
             for m in re.finditer(r"\]\(", content):
                 self.problem(LinkItem(
                     line + content.count("\n", 0, m.start()), "inline", None, "link_text_in_html_block",
                     "Markdown link syntax inside an HTML block is not rendered as a link"))
+            for idx, row in enumerate(content.split("\n")):
+                if is_delimiter_row(row.strip()):
+                    self.note(line + idx, "table_in_html_block",
+                              "a table delimiter row inside an HTML block: the table is not rendered and not checked", table=True)
+                    break
 
     def html_block(self, tok: Any, line: int) -> None:
         content = tok.content
         if content.lstrip().startswith("<!--") and "-->" not in content:
-            self.doc.notes.append((line, "unterminated_html_comment",
-                                   "HTML comment is never closed; the rest of its container is not scanned"))
-        if RAW_TEXT_BLOCK_RE.match(content):
-            return  # comments, <pre>, <script>, <style>, <textarea>: literal text, not links
+            self.note(line, "unterminated_html_comment",
+                      "HTML comment is never closed; the rest of its container is not scanned")
+        remainder = HTML_COMMENT_RE.sub(" ", content)
+        raw = RAW_TEXT_OPEN_RE.match(remainder)
+        if raw:  # literal text until the closing tag, like code
+            if not re.search(rf"</{raw.group(1)}\s*>", remainder, re.I):
+                self.note(line, "unterminated_html_raw_block",
+                          f"<{raw.group(1).lower()}> is never closed; the rest of its container is not scanned")
+            return
+        if OTHER_SPECIAL_BLOCK_RE.match(remainder):
+            return  # declarations and processing instructions
         self.html(content, line, block=True)
 
     def fence(self, tok: Any, line: int) -> None:
-        end = (tok.map or [0, 0])[1]
+        start, end = (tok.map or [0, 0])
         last = self.lines[end - 1] if 0 < end <= len(self.lines) else ""
         marker = tok.markup
-        closed = end - (tok.map or [0, 0])[0] >= 2 and re.fullmatch(
+        closed = end - start >= 2 and re.fullmatch(
             r"[ \t>]*" + re.escape(marker[:1]) + "{" + str(len(marker)) + r",}[ \t]*", last)
         if not closed:
-            self.doc.notes.append((line, "unterminated_fence",
-                                   "code fence is never closed; the rest of its container is code and is not scanned"))
+            self.note(line, "unterminated_fence",
+                      "code fence is never closed; the rest of its container is code and is not scanned")
 
     def code_block(self, tok: Any, line: int) -> None:
-        # a footnote's indented continuation paragraph is parsed as indented code: its links are not
-        # read, so say so whenever the file has footnotes and such a block holds link-like syntax
-        if "[" in tok.content and FOOTNOTE_DEFINITION_RE.search(self.text):
-            self.doc.link_notes.append((line, "footnote_continuation_not_scanned",
-                                        "indented block in a file with footnotes may be a footnote continuation; its links are not checked"))
+        # a footnote's indented continuation paragraph is parsed as indented code: its links and
+        # tables are not read, so say so (once per file) when the file has footnotes and such a
+        # block holds link-like or table-like syntax
+        if self.has_footnotes and not self.footnote_noted and ("[" in tok.content or "|" in tok.content):
+            self.footnote_noted = True
+            self.doc.footnote_notes.append((line, "footnote_continuation_not_scanned",
+                                            "indented block in a file with footnotes may be a footnote continuation; its links and tables are not checked"))
 
     # ---- tables
 
@@ -373,8 +443,8 @@ class _Extractor:
         width = len(split_row(delim_line))
         result = TableResult(start + 1, "table")
         if not is_delimiter_row(delim_line):
-            self.doc.notes.append((start + 1, "table_rows_not_recounted",
-                                   "table rows could not be re-read from the source; cell counts were not compared"))
+            self.note(start + 1, "table_rows_not_recounted",
+                      "table rows could not be re-read from the source; cell counts were not compared")
             self.doc.tables.append(result)
             return
         if len(header) != width:
@@ -383,7 +453,8 @@ class _Extractor:
                                     f"header has {len(header)} cells, delimiter row has {width}: not a table in GFM"))
             self.doc.tables.append(result)
             return
-        for tok in tokens[i + 1:]:
+        for j in range(i + 1, len(tokens)):
+            tok = tokens[j]
             if tok.type == "table_close":
                 break
             if tok.type == "tr_open" and tok.map and tok.map[0] > start + 1:
@@ -394,18 +465,28 @@ class _Extractor:
                         result.findings.append((
                             tok.map[0] + 1, "body_row_cell_mismatch",
                             f"row has {cells} cells, header has {width} (tolerated by GFM, flagged as a structure defect)"))
+                    else:
+                        self.doc.hidden_table_defects += 1
         self.doc.tables.append(result)
 
     def not_a_table(self, flat: str, base: int) -> None:
-        """A paragraph with a delimiter-like line under another line: a table the parser rejected."""
+        """Paragraphs that look like a table the parser rejected or only half-saw."""
         rows = flat.split("\n")
-        for idx in range(1, len(rows)):
-            if is_delimiter_row(rows[idx].strip()):
+        for idx, row in enumerate(rows):
+            text = row.strip()
+            if is_delimiter_row(text):
+                if idx == 0:
+                    self.note(base, "orphan_delimiter_row",
+                              "a table delimiter row starts a paragraph (a blank line between header and delimiter?)", table=True)
+                    continue
                 header = split_row(rows[idx - 1].strip())
-                width = len(split_row(rows[idx].strip()))
+                width = len(split_row(text))
                 self.doc.tables.append(TableResult(base + idx - 1, "not_a_table", [(
                     base + idx - 1, "header_delimiter_mismatch",
                     f"header has {len(header)} cells, delimiter row has {width}: not a table in GFM")]))
+            elif "|" in text and LOOSE_DELIMITER_RE.match(text):
+                self.note(base + idx, "malformed_delimiter_row",
+                          "line looks like a table delimiter row but is not a valid one", table=True)
 
 
 def _normalize_reference(label: str) -> str:
@@ -416,16 +497,16 @@ def _normalize_reference(label: str) -> str:
 # ------------------------------------------------------------------------- headings
 
 def heading_text(children: list[Any]) -> str:
-    """Rendered text of a heading: text, escapes, entities and code, without markup."""
+    """Text of a heading as GitHub slugs it: text, escapes, entities and code. Images and raw HTML
+    contribute nothing (not even their alt text) and the result is not stripped, so
+    `# ![Logo](l.png) Project` is `-project`."""
     out: list[str] = []
     for child in children:
         if child.type in ("text", "text_special", "code_inline"):
             out.append(child.content)
-        elif child.type == "image" and child.children:
-            out.append(heading_text(child.children))
         elif child.type in ("softbreak", "hardbreak"):
             out.append(" ")
-    return "".join(out)[:HEADING_TEXT_CAP].strip()
+    return "".join(out)[:HEADING_TEXT_CAP]
 
 
 def github_slug(rendered: str) -> str:

@@ -94,7 +94,7 @@ CASES = [
     ("footnotes with an indented continuation paragraph", "doc.md",
      "# Notes\n\nClaim[^1] and more[^2].\n\n[^1]: See the [spec](docs/spec.md).\n[^2]: Plain note.\n\n"
      "    Continued with a [link](docs/missing-cont.md).\n",
-     [("file_target_missing", 5)], ["footnote_continuation_not_scanned"], [], []),
+     [("file_target_missing", 5)], ["footnote_continuation_not_scanned"], [], ["footnote_continuation_not_scanned"]),
 
     ("table of contents with duplicate headings", "doc.md",
      "# Guide\n\n## Table of contents\n\n- [Install](#install)\n- [Usage](#usage-1)\n- [FAQ](#faq)\n"
@@ -125,6 +125,37 @@ CASES = [
      "# API\n\nSee [the client][client] and [server][].\n\n| Method | Path |\n|--------|------|\n| GET | /a | extra |\n\n"
      "[server]: docs/usage.md\n",
      [("undefined_reference", 3)], [], [("body_row_cell_mismatch", 7)], []),
+
+    ("footnote definitions hold working links", "doc.md",
+     "# Notes\n\nClaim[^1] and more[^2].\n\n[^1]: See the [spec](docs/spec.md).\n[^2]: [RFC](docs/rfc-gone.md)\n\n"
+     "Two[^1][^2] and [text][^1].\n",
+     [("file_target_missing", 5), ("file_target_missing", 6)], [], [], []),
+
+    ("undefined references with brackets in their text", "doc.md",
+     "# Refs\n\nSee [[1]][paper] and [the [beta] guide][guide].\n\n[other]: README.md\n",
+     [("undefined_reference", 3), ("undefined_reference", 3)], [], [], []),
+
+    ("raw HTML images with a greater-than in an attribute and after a comment", "doc.md",
+     "# Logos\n\n<img alt=\"A -> B\" src=\"img/missing.png\">\n\n<!-- logo --> <img src=\"img/missing2.png\">\n",
+     [], ["html_link", "html_link"], [], []),
+
+    ("unclosed pre block swallows the rest", "doc.md",
+     "# Example\n\n<pre>\nsome output\n\nSee [guide](docs/gone.md).\n",
+     [], ["unterminated_html_raw_block"], [], ["unterminated_html_raw_block"]),
+
+    ("tables GitHub will not render", "doc.md",
+     "# Tables\n\n<details><summary>X</summary>\n| a | b |\n|---|---|\n| 1 | 2 |\n</details>\n\n"
+     "| c | d |\n\n|---|---|\n| 1 | 2 |\n\n| e | f |\n|---|---||\n| 1 | 2 |\n",
+     [], [], [], ["malformed_delimiter_row", "orphan_delimiter_row", "table_in_html_block"]),
+
+    ("headings that start with an image or a tag", "doc.md",
+     "# ![Logo](img/logo.png) Project\n\n# <img src=\"https://example.invalid/x.png\"> Title\n\n"
+     "[a](#-project) [b](#-title) [c](#project) [d](#title)\n",
+     [("anchor_not_found", 5), ("anchor_not_found", 5)], [], [], []),
+
+    ("div with a data-id attribute is not an anchor", "doc.md",
+     "<div data-id=\"x\"></div>\n\n# Real\n\n[ok](#real) [bad](#data-id) [bad2](#x)\n",
+     [("anchor_not_found", 5), ("anchor_not_found", 5)], [], [], []),
 
     ("shell prompt with pipes and a task list", "doc.md",
      "# Tips\n\n```console\n$ cat log | grep '[error](x)' | sort\n```\n\n- [x] Install\n- [ ] Read the [guide](docs/guide-gone.md)\n",

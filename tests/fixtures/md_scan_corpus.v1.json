@@ -392,6 +392,61 @@
    "markdown": "text\n| a | b |\n|---|---|\n| 1 | 2 |\n",
    "links": [],
    "tables": 1
+  },
+  {
+   "name": "footnote definition with a link",
+   "markdown": "x[^1]\n\n[^1]: [RFC](docs/missing.md)\n",
+   "links": [
+    "docs/missing.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "footnote definition with a trailing period",
+   "markdown": "x[^1]\n\n[^1]: [RFC](docs/missing.md).\n",
+   "links": [
+    "docs/missing.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "footnote definition with an image",
+   "markdown": "x[^1]\n\n[^1]: ![shot](img/missing.png)\n",
+   "links": [
+    "img/missing.png"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "footnote definition link on the next line",
+   "markdown": "x[^1]\n\n[^1]:\n    [RFC](docs/missing.md)\n",
+   "links": [
+    "docs/missing.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "footnote references side by side",
+   "markdown": "Claim[^1][^2].\n\n[^1]: a b\n[^2]: c d\n",
+   "links": [],
+   "tables": 0
+  },
+  {
+   "name": "link text with nested brackets",
+   "markdown": "[a [b] c](a.md) and [[x]](b.md)\n",
+   "links": [
+    "a.md",
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "heading with a leading image",
+   "markdown": "# ![Logo](img/l.png) Project\n",
+   "links": [
+    "img/l.png"
+   ],
+   "tables": 0
   }
  ]
 }

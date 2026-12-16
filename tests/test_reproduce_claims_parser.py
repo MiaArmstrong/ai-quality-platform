@@ -212,6 +212,168 @@ class TableTests(ParserCase):
         self.assertEqual([("body_row_cell_mismatch", 3)], lines_of(rec))
 
 
+class FootnoteDefinitionTests(ParserCase):
+    """CommonMark reads `[^1]: text` as a link reference definition; GitHub renders it as a footnote
+    whose content has working links, so the tool must check those links."""
+
+    def test_links_in_footnote_definitions_are_checked(self):
+        for name, body in {
+            "plain": "[^1]: [RFC](missing.md)\n",
+            "trailing period": "[^1]: [RFC](missing.md).\n",
+            "image": "[^1]: ![shot](missing.png)\n",
+            "next indented line": "[^1]:\n    [RFC](missing.md)\n",
+        }.items():
+            with self.subTest(name):
+                code, rec = self.links(GOOD + "x[^1]\n\n" + body)
+                self.assertEqual(1, code, rec["observed_result"])
+                self.assertEqual(1, rec["defect_count"])
+                self.assertEqual([], unsupported_reasons(rec))
+
+    def test_an_undefined_reference_inside_a_footnote_is_a_defect(self):
+        code, rec = self.links(GOOD + "x[^1]\n\n[^1]: [RFC][nope]\n")
+        self.assertEqual([("undefined_reference", 5)], lines_of(rec))
+
+    def test_footnote_references_are_never_undefined_references(self):
+        code, rec = self.links(GOOD + "Claim[^1][^2]. And [text][^1].\n\n[^1]: a b\n[^2]: c d\n")
+        self.assertEqual(0, code, rec["findings"])
+        self.assertEqual([], unsupported_reasons(rec))
+
+    def test_footnote_note_is_emitted_by_md_tables_too_and_once_per_file(self):
+        md = GOOD + "Text[^n].\n\n[^n]: First\n\n    | a | b |\n\n" + "x\n\n    [\n\n" * 50
+        code, rec = self.tables(md)
+        self.assertEqual(["footnote_continuation_not_scanned"], unsupported_reasons(rec))
+        code, rec = self.links(md)
+        self.assertEqual(["footnote_continuation_not_scanned"], unsupported_reasons(rec))
+
+
+class NestedBracketReferenceTests(ParserCase):
+    def test_undefined_references_whose_text_contains_brackets_are_defects(self):
+        for md in ("See [[1]][paper]\n", "[the [beta] guide][guide]\n", "[[docs]][docs]\n"):
+            with self.subTest(md):
+                code, rec = self.links(GOOD + md)
+                self.assertEqual([("undefined_reference", 3)], lines_of(rec))
+
+    def test_defined_nested_bracket_reference_is_a_link(self):
+        code, rec = self.links("[a [b] c][r]\n\n[r]: README.md\n")
+        self.assertEqual(0, code, rec["findings"])
+
+    def test_bracket_heavy_hostile_text_is_parsed_not_stuck(self):
+        for body in ("[a " * 30000, "[a]" * 30000, "[[a]" * 20000, "[a [b]" * 20000, "]" * 50000 + "[" * 50000):
+            with self.subTest(body[:8]):
+                code, rec = self.links(GOOD + body + "\n")
+                self.assertNotEqual(2, code, rec["missing_prerequisite"])
+
+
+class RawHtmlTests(ParserCase):
+    def test_greater_than_inside_a_quoted_attribute_does_not_hide_the_link(self):
+        code, rec = self.links(GOOD + '<img alt="A -> B" src="img/missing.png">\n')
+        self.assertEqual(["html_link"], unsupported_reasons(rec))
+
+    def test_a_block_that_starts_with_a_comment_is_still_scanned(self):
+        code, rec = self.links(GOOD + '<!-- logo --> <img src="img/missing.png">\n')
+        self.assertEqual(["html_link"], unsupported_reasons(rec))
+        code, rec = self.links(GOOD + "<!-- x --> [a](docs/missing.md)\n")
+        self.assertEqual(["link_text_in_html_block"], unsupported_reasons(rec))
+
+    def test_only_the_href_or_src_attribute_counts(self):
+        code, rec = self.links(GOOD + '<img alt="src=img/x.png" title="href=y.md" width="5">\n')
+        self.assertEqual([], unsupported_reasons(rec))
+
+    def test_unclosed_raw_text_blocks_are_reported(self):
+        for tag in ("pre", "script", "style", "textarea"):
+            with self.subTest(tag):
+                code, rec = self.links(GOOD + f"<{tag}>\nunclosed\n\n[a](docs/missing.md)\n")
+                self.assertEqual(["unterminated_html_raw_block"], unsupported_reasons(rec))
+        code, rec = self.links(GOOD + "<pre>\nclosed\n</pre>\n")
+        self.assertEqual([], unsupported_reasons(rec))
+
+    def test_data_id_is_not_an_anchor(self):
+        code, rec = self.links(GOOD + "[a](other.md#nope)\n", files={"other.md": '<div data-id="x"></div>\n\n# T\n'})
+        self.assertEqual([("anchor_not_found", 3)], lines_of(rec))
+        code, rec = self.links(GOOD + "[a](other.md#nope)\n", files={"other.md": '<div id="x"></div>\n\n# T\n'})
+        self.assertEqual(["anchor_may_use_unsupported_syntax"], unsupported_reasons(rec))
+
+    def test_notes_make_anchors_unprovable(self):
+        # an unterminated fence in the target means headings after it may be hidden: not a defect
+        code, rec = self.links(GOOD + "[a](other.md#nope)\n", files={"other.md": "# T\n\n```\n# Hidden\n"})
+        self.assertEqual([], lines_of(rec))
+        self.assertEqual(["anchor_may_use_unsupported_syntax", "unterminated_fence"], unsupported_reasons(rec))
+        parser, _ = cm.load_parser()
+        self.assertTrue(cm.parse_markdown(parser, b"# T\n\n```\n").anchors_unprovable)
+        self.assertFalse(cm.parse_markdown(parser, b"# T\n").anchors_unprovable)
+
+
+class SilentTableShapeTests(ParserCase):
+    def test_table_right_after_a_details_line_is_reported(self):
+        code, rec = self.tables(GOOD + "<details><summary>X</summary>\n| a | b |\n|---|---|\n| 1 |\n")
+        self.assertEqual(["table_in_html_block"], unsupported_reasons(rec))
+
+    def test_blank_line_between_header_and_delimiter_is_reported(self):
+        code, rec = self.tables(GOOD + "| a | b |\n\n|---|---|\n| 1 |\n")
+        self.assertEqual(["orphan_delimiter_row"], unsupported_reasons(rec))
+        self.assertEqual(5, rec["unsupported"][0]["line"])
+
+    def test_near_miss_delimiter_rows_are_reported(self):
+        for row in ("|---|---||", "|---|- -|"):
+            with self.subTest(row):
+                code, rec = self.tables(GOOD + f"| a | b |\n{row}\n| 1 | 2 |\n")
+                self.assertEqual(["malformed_delimiter_row"], unsupported_reasons(rec))
+
+    def test_ordinary_prose_with_pipes_and_dashes_raises_no_note(self):
+        code, rec = self.tables(GOOD + "Use a | b or c -- d.\nOption - value | other\n\nPlain text\n---\n")
+        self.assertEqual([], unsupported_reasons(rec))
+
+
+class HeadingSlugTests(ParserCase):
+    def test_leading_image_or_html_leaves_a_leading_hyphen_and_no_alt_text(self):
+        md = ("# ![Logo](img/logo.png) Project\n\n# <img src=\"https://example.invalid/x.png\"> Title\n\n"
+              "[a](#-project) [b](#-title) [c](#project) [d](#title) [e](#logo-project)\n")
+        code, rec = self.links(md, files={"img/logo.png": "x"})
+        self.assertEqual([("anchor_not_found", 5)] * 3, lines_of(rec))
+
+
+class FenceAndImageAltTests(ParserCase):
+    def test_a_four_backtick_fence_closed_by_three_is_unterminated(self):
+        code, rec = self.links(GOOD + "````\n[a](docs/missing.md)\n```\n")
+        self.assertEqual(["unterminated_fence"], unsupported_reasons(rec))
+        code, rec = self.links(GOOD + "````\n[a](docs/missing.md)\n`````\n")
+        self.assertEqual([], unsupported_reasons(rec))
+        code, rec = self.links(GOOD + "```\nx\n````\n")
+        self.assertEqual([], unsupported_reasons(rec), "a longer closing fence is valid")
+
+    def test_links_inside_image_alt_text_are_links(self):
+        # CommonMark parses `[b](c.md)` inside an image description as a link (rendering uses only its
+        # text), so the tool checks it and the image source separately.
+        code, rec = self.links(GOOD + "![a [b](docs/missing.md)](img/missing.png)\n")
+        self.assertEqual([("file_target_missing", 3), ("image_target_missing", 3)], lines_of(rec))
+        self.assertEqual(1, cats(rec)["image"])
+        self.assertEqual(1, cats(rec)["file_target"] - 1, "README.md plus the inner link")
+
+    def test_images_nested_in_image_alt_text_are_checked(self):
+        code, rec = self.links(GOOD + "![a ![b](img/inner-missing.png)](img/outer-missing.png)\n")
+        self.assertEqual([("image_target_missing", 3), ("image_target_missing", 3)], lines_of(rec))
+
+
+class ParserImportTests(RepoTestCase):
+    def test_a_package_that_exits_during_import_is_a_missing_prerequisite(self):
+        class Exiting:
+            def find_spec(self, name, path=None, target=None):
+                if name == "markdown_it":
+                    raise SystemExit(3)
+                return None
+
+        finder = Exiting()
+        sys.modules.pop("markdown_it", None)
+        sys.meta_path.insert(0, finder)
+        try:
+            with self.assertRaises(cm.Prerequisite) as ctx:
+                cm.load_parser()
+        finally:
+            sys.meta_path.remove(finder)
+            import markdown_it  # noqa: F401 - restore for the other tests
+        self.assertEqual("markdown_parser_missing", ctx.exception.code)
+
+
 class MissingParserTests(RepoTestCase):
     def _blocked(self):
         return mock.patch.dict(sys.modules, {"markdown_it": None})
@@ -267,9 +429,11 @@ class MissingParserTests(RepoTestCase):
 class SizeCapAndHostileInputTests(RepoTestCase):
     """Inputs built to make a parser slow or to hide links. Results are asserted, not timings."""
 
-    PATTERNS = ["[", "- ", "> ", "[a](", "[a](<", "<a ", "`", "*", "![", "[a]["]
+    PATTERNS = ["[", "- ", "> ", "[a](", "[a](<", "<a ", "`", "*", "![", "[a][", "x\n\n    [\n\n",
+                "[a [b]][", "<img alt=\"", "<a href='"]
     ALLOWED = {"nesting_limit_reached", "unparseable_link_destination", "unparsed_link_items_truncated",
-               "html_link", "unterminated_fence", "unterminated_html_comment"}
+               "html_link", "unterminated_fence", "unterminated_html_comment", "notes_truncated",
+               "link_text_in_html_block"}
 
     def _run(self, md):
         repo, base, head = self.make({"README.md": "# Ok\n"}, {"p.md": md})
@@ -321,12 +485,30 @@ class SizeCapAndHostileInputTests(RepoTestCase):
         self.assertEqual(3, code)
         self.assertEqual(0, rec["population"]["count"])
 
-    def test_table_findings_are_bounded_and_summarised(self):
+    def test_table_defects_listing_is_bounded_but_the_count_is_exact(self):
         repo, base, head = self.make({"README.md": "x\n"}, {"t.md": "| a | b |\n|---|---|\n" + "| 1 |\n" * 3000})
         code, rec = run_check(repo, "md-tables", base, head, "--paths", "t.md")
         self.assertEqual(1, code)
-        self.assertEqual(cm.MAX_LISTED_PER_FILE, rec["defect_count"])
-        self.assertEqual(["table_findings_truncated"], unsupported_reasons(rec))
+        self.assertEqual(3000, rec["defect_count"])
+        self.assertEqual(3000, rec["changed_subset"]["defect_count"])
+        self.assertEqual(cm.MAX_LISTED_PER_FILE, len(rules(rec)))
+        self.assertEqual(["findings_truncated"], rules(rec, "warning"))
+
+    def test_a_defect_after_the_listing_cap_still_counts_and_fails_the_run(self):
+        # 250 raw relative links fill the unsupported listing; the undefined reference after them must still fail
+        code, rec = self._run(GOOD + '<a href="x.md">y</a> ' * 250 + "\n\n[a][undefined]\n")
+        self.assertEqual(1, code)
+        self.assertEqual(1, rec["defect_count"])
+        self.assertEqual([("undefined_reference", 5)], lines_of(rec))
+        self.assertIn("unparsed_link_items_truncated", unsupported_reasons(rec))
+
+    def test_undefined_references_beyond_the_cap_are_counted_not_dropped(self):
+        code, rec = self._run(GOOD + "[a][nope]\n\n" * 500)
+        self.assertEqual(1, code)
+        self.assertEqual(500, rec["defect_count"])
+        self.assertEqual(500, cats(rec)["undefined_reference"])
+        self.assertEqual(cm.MAX_LISTED_PER_FILE, len(rules(rec)))
+        self.assertEqual(["findings_truncated"], rules(rec, "warning"))
 
     def test_nesting_beyond_the_parser_limit_is_reported_with_the_dropped_tail(self):
         code, rec = self._run("> " * 300 + "[hidden](missing.md)\n\n" + GOOD)

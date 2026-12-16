@@ -380,10 +380,11 @@ def new_record(check: str, ctx: Context) -> dict[str, Any]:
     }
 
 
-def finalize(record: dict[str, Any], exit_status: int, observed: str) -> dict[str, Any]:
+def finalize(record: dict[str, Any], exit_status: int, observed: str, hidden_defects: int = 0) -> dict[str, Any]:
     record["exit_status"] = exit_status
     record["observed_result"] = observed
-    record["defect_count"] = sum(1 for f in record["findings"] if f["severity"] == "defect")
+    # defects beyond a per-file listing cap are summarised by one warning finding but still counted
+    record["defect_count"] = sum(1 for f in record["findings"] if f["severity"] == "defect") + hidden_defects
     record["warning_count"] = sum(1 for f in record["findings"] if f["severity"] == "warning")
     record["unsupported_count"] = len(record["unsupported"])
     record["record_sha256"] = record_digest(record)

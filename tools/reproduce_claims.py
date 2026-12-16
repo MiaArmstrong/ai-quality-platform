@@ -14,9 +14,14 @@ Usage:
 
 Safety: diff-check uses the Python standard library plus the git binary. md-links and
 md-tables also need markdown-it-py (requirements-dev.txt); without it they exit 2 with
-`missing_prerequisite` = markdown_parser_missing. The parser is imported from the
-interpreter's own packages, never from the repository being checked. Fixed argv lists, no
-shell. The tool itself writes nothing and opens no network connection; git is resolved to
+`missing_prerequisite` = markdown_parser_missing. The tool never puts the checked
+repository on the import path and reads it only through git objects, but Python itself can:
+the parser (and `tools`) would be imported from the repository with PYTHONPATH=. or an empty
+PYTHONPATH element, or with `python -m tools.reproduce_claims` run from inside the checkout
+(the working directory is then on sys.path). Run it as `python -I tools/reproduce_claims.py`
+from a trusted copy of the tool, with --repo pointing at the repository under check. Fixed
+argv lists, no shell. A whole run has no time budget: each file is bounded (200,000 bytes),
+but many large hostile files can add up to minutes. The tool itself writes nothing and opens no network connection; git is resolved to
 an absolute path outside the repository, replacement objects, lazy fetching and every
 network protocol are disabled, and partial clones are refused. Content is read from git
 objects at --head; the tool does not read the working tree. --repository is a required
@@ -63,35 +68,52 @@ Scope and limits (documented, not hidden):
   are not counted at all.
 - What md-links recognises (it does not check "all links"): inline links, images,
   reference links and definitions, autolinks and, from raw HTML, `<a href>` and
-  `<img src>` whose value is an external URL. Markdown is parsed with markdown-it-py
+  `<img src>` whose value is an external URL (counted, never fetched; attribute values
+  may contain ">" and closed comments are removed first, also at the start of an HTML
+  block). Markdown is parsed with markdown-it-py
   (CommonMark plus GFM tables); code spans, code blocks and HTML comments are never
   links. A reference link with no definition (`[x][ref]`, `[x][]`) is a defect even
   though the parser renders it as text; for that reason prose such as `a[0][1]` is also
   reported. Reference definitions count once where they are used (or once where they are
-  defined when no link uses them); footnote labels (`[^n]`) are not links.
+  defined when no link uses them). Footnotes are not CommonMark: a line starting with
+  `[^` is read as ordinary text, so links inside a footnote definition are checked, and
+  `[^n]` references are never undefined references. Brackets inside the first label are
+  allowed one level deep (`[[1]][ref]`).
 - What md-tables recognises: GFM tables as the parser finds them, including tables in
   lists and blockquotes. Cells are recounted from the source line (an unescaped pipe
   always splits a cell, also inside a code span, as on GitHub) because the parser drops
   cells beyond the header width. A header/delimiter pair with different cell counts is
-  reported as "not a table in GFM", also when the parser alone would accept it.
+  reported as "not a table in GFM", also when the parser alone would accept it. Three
+  shapes that render as plain text are reported as unsupported: a delimiter row inside an
+  HTML block (`table_in_html_block`), a delimiter row that starts a paragraph
+  (`orphan_delimiter_row`, for example after a blank line under the header), and a line
+  made only of pipes, dashes, colons and spaces that is not a valid delimiter row
+  (`malformed_delimiter_row`). Other table-like prose is not detected.
 - Unsupported syntax is reported in `unsupported`, never counted as validated: raw HTML
   links or images with a non-external value, `<table>` HTML, Markdown link syntax inside
   an HTML block (it is not rendered as a link), an inline link the parser rejected (for
   example a space in the destination), a reference whose label contains markup or that
   the parser did not resolve although it is defined, a line that looks like a reference
   definition but is still text, fragments on non-Markdown/symlink/submodule targets,
-  code fences and HTML comments that are never closed, nesting beyond the parser's
+  code fences, HTML comments and `<pre>`/`<script>`/`<style>`/`<textarea>` blocks that are
+  never closed, nesting beyond the parser's
   limit, files over 200,000 bytes (the parser's cost grows with file size) and files
   that are not UTF-8. A footnote's indented continuation paragraph is parsed as
   indented code, so its links are not checked: a file with footnotes and an indented
-  block that holds `[` reports `footnote_continuation_not_scanned`.
+  block that holds `[` or `|` reports `footnote_continuation_not_scanned` (once per file,
+  by both md-links and md-tables).
+- Listings are capped at 200 items per file and kind. A cap shortens the listing only:
+  `defect_count` stays exact (one `findings_truncated` warning summarises the rest), the
+  exit status is unchanged, and unsupported items beyond the cap are summarised by one
+  `unparsed_link_items_truncated` or `notes_truncated` item.
 - NOT detected: link syntax the parser handles differently from GitHub (the tool
   follows markdown-it-py, CommonMark 0.31 plus GFM tables), bare URLs and GFM
   autolink literals, and anything in a link-like construct that renders as text on
   purpose. Line numbers are the block's start line plus the line breaks inside the
   paragraph: exact in ordinary text, at worst the block's first line.
 - Anchors are checked against headings (ATX and setext; GitHub slug rule; headings in
-  lists and quotes count). A file with raw HTML `id=` or `name=` anchors makes a missing
+  lists and quotes count; images and raw HTML in a heading add no text, so
+  `# ![Logo](l.png) Project` is `#-project`). A file with raw HTML `id=` or `name=` anchors (`data-id=` is not one) makes a missing
   anchor unsupported instead of a defect, as does a file with unsupported constructs
   above. `#top` is accepted.
 - A link that differs from a tree path only by letter case is a `case_mismatch`
@@ -153,12 +175,22 @@ class Tally:
         self.all: Counter[str] = Counter()
         self.sub: Counter[str] = Counter()
         self.findings: list[dict[str, Any]] = []
+        self.hidden_defects = 0  # defects found but not listed (per-file cap): counted, never dropped
+        self.hidden_sub = 0
         self.unsupported: list[dict[str, Any]] = []
 
     def count(self, file: str, category: str, n: int = 1) -> None:
         self.all[category] += n
         if file in self.changed:
             self.sub[category] += n
+
+    def hide_defects(self, file: str, n: int, category: str, noun: str) -> None:
+        """Defects beyond the per-file listing cap: one summary warning, the full count in defect_count."""
+        self.hidden_defects += n
+        if file in self.changed:
+            self.hidden_sub += n
+        self.finding(file, 0, "warning", "findings_truncated", category,
+                     f"{n} more {noun} in this file are counted in defect_count but not listed")
 
     def finding(self, file: str, line: int, severity: str, rule: str, category: str, detail: str) -> None:
         self.findings.append({
@@ -199,7 +231,7 @@ def apply_tally(record: dict[str, Any], tally: Tally, unit: str, files: list[str
         "count": tally.validated_count(tally.sub),
         "total_found": tally.total_found(tally.sub),
         "by_category": tally.by_category(tally.sub),
-        "defect_count": sum(1 for f in tally.findings if f["severity"] == "defect" and f["changed_file"]),
+        "defect_count": sum(1 for f in tally.findings if f["severity"] == "defect" and f["changed_file"]) + tally.hidden_sub,
         "warning_count": sum(1 for f in tally.findings if f["severity"] == "warning" and f["changed_file"]),
         "unsupported_count": sum(1 for u in tally.unsupported if u["changed_file"]),
         "files": changed_files,
@@ -380,7 +412,7 @@ def finish_markdown(record: dict[str, Any], tally: Tally, unit: str, files: list
     pop = record["population"]
     observed_counts = {**pop["by_category"], "total": pop["total_found"], "validated": pop["count"]}
     record["claimed_comparison"] = ce.compare_claims(args.claimed, observed_counts)
-    defects = sum(1 for f in tally.findings if f["severity"] == "defect")
+    defects = sum(1 for f in tally.findings if f["severity"] == "defect") + tally.hidden_defects
     warnings = sum(1 for f in tally.findings if f["severity"] == "warning")
     parts = [f"{pop['count']} {noun} validated in {len(files)} Markdown files at head",
              f"{defects} defects", f"{warnings} warnings", f"{len(tally.unsupported)} unsupported", *notes]
@@ -394,7 +426,7 @@ def finish_markdown(record: dict[str, Any], tally: Tally, unit: str, files: list
     else:
         status, reason = (EXIT_DEFECTS if defects else EXIT_OK), ""
     observed = (reason + "; " if reason else "") + ", ".join(parts)
-    return ce.finalize(record, status, observed)
+    return ce.finalize(record, status, observed, hidden_defects=tally.hidden_defects)
 
 
 def scan_files(ctx: Context, files: list[str], tally: Tally, parser: Any,
@@ -426,10 +458,13 @@ def run_md_links(ctx: Context, args: argparse.Namespace) -> dict[str, Any]:
     checker = LinkChecker(ctx, tally, args.parser)
 
     def per_file(file: str, doc: cm.ParsedDoc) -> None:
-        for line, reason, detail in doc.link_notes:
+        for line, reason, detail in doc.footnote_notes:
             tally.unsupported_item(file, line, reason, detail)
         for item in doc.links:
             checker.check(file, item)
+        if doc.hidden_link_defects:
+            tally.count(file, "undefined_reference", doc.hidden_link_defects)
+            tally.hide_defects(file, doc.hidden_link_defects, "undefined_reference", "undefined references")
 
     scan_files(ctx, files, tally, args.parser, per_file)
     return finish_markdown(record, tally, "link", files, args, "links", unmatched)
@@ -446,6 +481,10 @@ def run_md_tables(ctx: Context, args: argparse.Namespace) -> dict[str, Any]:
                 tally.finding(file, line, "defect", rule, table.verdict, detail)
         for line in doc.html_tables:
             tally.unsupported_item(file, line, "html_table", "HTML table is not checked")
+        for line, reason, detail in [*doc.footnote_notes, *doc.table_notes]:
+            tally.unsupported_item(file, line, reason, detail)
+        if doc.hidden_table_defects:
+            tally.hide_defects(file, doc.hidden_table_defects, "table", "table row defects")
 
     scan_files(ctx, files, tally, args.parser, per_file)
     return finish_markdown(record, tally, "table", files, args, "tables", unmatched)

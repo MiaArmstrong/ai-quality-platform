@@ -147,7 +147,8 @@ class DocsTests(unittest.TestCase):
     def test_testing_strategy_documents_the_limits(self):
         text = (ROOT / "docs/wiki-staging/Testing-Strategy.md").read_text(encoding="utf-8")
         for needle in ("a[0][1]", "undefined-reference", "markdown-it-py", "nesting_limit_reached",
-                       "file_too_large", "200,000", "footnote_continuation_not_scanned"):
+                       "file_too_large", "200,000", "footnote_continuation_not_scanned", "python -I",
+                       "findings_truncated", "no time budget", "table_in_html_block"):
             self.assertIn(needle, text)
         self.assertNotIn("1 MB", text)
         self.assertNotIn("masked_link_like", text)
