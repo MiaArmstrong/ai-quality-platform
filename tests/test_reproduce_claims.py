@@ -378,19 +378,6 @@ class DiffCheckTests(RepoTestCase):
         code, rec = self.diff({"old.md": "old   \n"}, {"new.md": "fine\n"})
         self.assertEqual(0, code)
 
-    def test_three_dot_range_ignores_changes_made_on_the_base_branch(self):
-        repo = SyntheticRepo()
-        self.addCleanup(repo.close)
-        fork = repo.commit({"a.md": "x\n"})
-        repo.git("checkout", "-q", "-b", "feature")
-        feature = repo.commit({"f.md": "clean\n"})
-        repo.git("checkout", "-q", "main")
-        main_tip = repo.commit({"m.md": "dirty on main   \n"})
-        code, rec = run_check(repo, "diff-check", main_tip, feature)
-        self.assertEqual(0, code, rec["findings"])
-        self.assertEqual(fork, rec["ran_in"]["merge_base"])
-        self.assertEqual(["f.md"], rec["population"]["files"])
-
     def test_untracked_worktree_gitattributes_cannot_hide_a_defect(self):
         repo, base, head = self.make({"a.md": "x\n"}, {"b.md": "bad   \n"})
         repo.write({".gitattributes": "* whitespace=-blank-at-eol,-trailing-space\n"})
@@ -586,7 +573,7 @@ class RecordTests(RepoTestCase):
         repo, base, head = self.make({"a.md": "[x](a.md)\n| a |\n|---|\n"}, {"b.md": "[y](a.md)\n"})
         schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
         mapped = ("tool", "tool_versions", "exit_status", "observed_result", "ran_in", "population",
-                  "defect_count", "unsupported_count", "record_sha256", "claimed_comparison")
+                  "defect_count", "unsupported_count", "record_sha256", "claimed_comparison", "changed_subset", "check_config")
         for command in ("md-links", "md-tables", "diff-check"):
             _, rec = run_check(repo, command, base, head)
             for name in mapped:

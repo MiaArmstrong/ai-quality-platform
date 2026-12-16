@@ -14,7 +14,13 @@ Stable `missing_prerequisite` codes (exit status 2). Records never contain raw
 git stderr, tracebacks or local filesystem paths:
   git_not_found, git_too_old, not_a_git_repository, shallow_clone,
   unresolved_revision, no_merge_base, git_command_failed, local_attributes_present,
-  internal_error.
+  partial_clone, check_output_unparsed, internal_error.
+
+Safety notes. git is resolved ONCE to an absolute path from absolute PATH entries
+that are neither the current directory nor inside the repository (on Windows a bare
+`git` would otherwise run a `git.exe` planted in the checkout). Replacement objects
+are disabled, lazy fetching is disabled and every network protocol is disallowed;
+partial (promisor) clones are refused because git would fetch lazily.
 """
 from __future__ import annotations
 
@@ -36,10 +42,15 @@ PINNED_WHITESPACE = "blank-at-eol,space-before-tab,blank-at-eof"
 PREREQUISITE_CODES = (
     "git_not_found", "git_too_old", "not_a_git_repository", "shallow_clone",
     "unresolved_revision", "no_merge_base", "git_command_failed", "local_attributes_present",
-    "internal_error",
+    "partial_clone", "check_output_unparsed", "internal_error",
 )
-SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
-REPOSITORY_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*$")
+SHA_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+REPOSITORY_LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*){0,3}")
+# first label segments that look like a filesystem path rather than an owner/organisation
+PATH_LIKE_SEGMENTS = frozenset({
+    "users", "user", "home", "tmp", "temp", "var", "etc", "usr", "mnt", "opt", "private",
+    "volumes", "windows", "root", "bin", "dev", "proc", "sys", "srv", "appdata",
+})
 GIT_TIMEOUT_SECONDS = 120
 SYMLINK_MODE, SUBMODULE_MODE = "120000", "160000"
 
@@ -54,13 +65,20 @@ class Prerequisite(Exception):
 
 def valid_repository_label(label: str) -> bool:
     """A label such as `owner/name`. Never derived from, and never a, local path."""
-    return bool(REPOSITORY_LABEL_RE.match(label)) and ".." not in label.split("/")
+    if not REPOSITORY_LABEL_RE.fullmatch(label):
+        return False
+    segments = label.split("/")
+    return ".." not in segments and len(segments) <= 4 and (
+        len(segments) == 1 or segments[0].casefold() not in PATH_LIKE_SEGMENTS)
 
 
 def git_environment() -> dict[str, str]:
     """Process environment minus every GIT_* variable, plus configuration isolation."""
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     env.update({
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_ALLOW_PROTOCOL": "",
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_ATTR_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": os.devnull,
@@ -69,6 +87,36 @@ def git_environment() -> dict[str, str]:
         "LC_ALL": "C",
     })
     return env
+
+
+def _inside(path: str, parent: str) -> bool:
+    return path == parent or path.startswith(parent.rstrip(os.sep) + os.sep)
+
+
+def git_executable(repo_dir: str) -> str:
+    """Absolute path of git, searched only in absolute PATH entries outside the repository.
+
+    Never the current directory, never a relative or empty PATH entry, never anything
+    inside the repository under test. shutil.which is not used: on Windows it (and
+    CreateProcess for a bare name) consults the current directory first.
+    """
+    names = ("git.exe",) if os.name == "nt" else ("git",)
+    repo_real = os.path.normcase(os.path.realpath(repo_dir))
+    cwd_real = os.path.normcase(os.path.realpath(os.getcwd()))
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        entry = entry.strip().strip('"')
+        if not entry or not os.path.isabs(entry):
+            continue
+        if os.name == "nt" and not os.path.splitdrive(entry)[0]:
+            continue
+        real = os.path.normcase(os.path.realpath(entry))
+        if real == cwd_real or _inside(real, repo_real):
+            continue
+        for name in names:
+            candidate = os.path.join(entry, name)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    raise Prerequisite("git_not_found")
 
 
 class Git:
@@ -84,11 +132,12 @@ class Git:
         self.extra_global = extra_global
         self.env = git_environment()
 
-    def run(self, args: list[str], ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
-        argv = ["git", "-C", self.repo_dir, *self.extra_global, *self.GLOBAL_ARGS, *args]
+    def run(self, args: list[str], ok: tuple[int, ...] = (0,), input: bytes | None = None) -> subprocess.CompletedProcess:
+        argv = [git_executable(self.repo_dir), "-C", self.repo_dir, *self.extra_global, *self.GLOBAL_ARGS, *args]
         try:
             proc = subprocess.run(  # noqa: S603 - fixed argv list, shell never used
                 argv, capture_output=True, env=self.env, timeout=GIT_TIMEOUT_SECONDS, shell=False,
+                input=input,
             )
         except FileNotFoundError as exc:
             raise Prerequisite("git_not_found") from exc
@@ -99,10 +148,10 @@ class Git:
         return proc
 
 
-def git_version() -> tuple[int, int, int]:
+def git_version(repo_dir: str = ".") -> tuple[int, int, int]:
     try:
         proc = subprocess.run(  # noqa: S603
-            ["git", "--version"], capture_output=True, env=git_environment(),
+            [git_executable(repo_dir), "--version"], capture_output=True, env=git_environment(),
             timeout=GIT_TIMEOUT_SECONDS, shell=False,
         )
     except FileNotFoundError as exc:
@@ -185,7 +234,7 @@ class Context:
         unique = list(dict.fromkeys(shas))
         if not unique:
             return {}
-        argv = ["git", "-C", self.repo_dir, *self.git.extra_global, *Git.GLOBAL_ARGS, "cat-file", "--batch"]
+        argv = [git_executable(self.repo_dir), "-C", self.repo_dir, *self.git.extra_global, *Git.GLOBAL_ARGS, "cat-file", "--batch"]
         try:
             proc = subprocess.run(  # noqa: S603
                 argv, input=("\n".join(unique) + "\n").encode("ascii"), capture_output=True,
@@ -210,10 +259,22 @@ class Context:
         """Added/copied/modified/renamed paths in base...head, without rename detection."""
         assert self.git is not None
         out = self.git.run([
-            "diff", "--name-only", "-z", "--diff-filter=ACMR", "--no-renames", "--no-ext-diff",
+            "diff", "--name-only", "-z", "--diff-filter=ACMR", "-M", "--no-relative", "--no-ext-diff",
             f"{self.base}...{self.head}",
         ]).stdout
         return sorted(p.decode("utf-8", "replace") for p in out.split(b"\0") if p)
+
+
+def is_partial_clone(git: Git) -> bool:
+    """True for a partial (promisor) clone: git would fetch missing objects lazily."""
+    out = git.run(
+        ["config", "--local", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$"], ok=(0, 1),
+    ).stdout.decode("utf-8", "replace")
+    for line in out.splitlines():
+        key, _, value = line.partition(" ")
+        if key.lower() == "extensions.partialclone" or value.strip().lower() in ("true", "yes", "on", "1"):
+            return True
+    return False
 
 
 def open_context(ctx: Context, need_attr_source: bool = False) -> Context:
@@ -223,7 +284,7 @@ def open_context(ctx: Context, need_attr_source: bool = False) -> Context:
     stays on `ctx` so the prerequisite record can still carry it.
     """
     repo_dir, base_arg, head_arg = ctx.repo_dir, ctx.base_arg, ctx.head_arg
-    version = git_version()
+    version = git_version(repo_dir)
     ctx.versions = {"git": ".".join(str(p) for p in version)}
     if need_attr_source and version < MIN_GIT_ATTR_SOURCE:
         raise Prerequisite("git_too_old")
@@ -234,6 +295,8 @@ def open_context(ctx: Context, need_attr_source: bool = False) -> Context:
         if exc.code == "git_command_failed":
             raise Prerequisite("not_a_git_repository") from exc
         raise
+    if is_partial_clone(ctx.git):
+        raise Prerequisite("partial_clone")
     shallow = ctx.git.run(["rev-parse", "--is-shallow-repository"]).stdout.strip()
     if shallow == b"true":
         raise Prerequisite("shallow_clone")
@@ -241,7 +304,7 @@ def open_context(ctx: Context, need_attr_source: bool = False) -> Context:
     ctx.head = resolve_commit(ctx.git, head_arg)
     proc = ctx.git.run(["merge-base", ctx.base, ctx.head], ok=(0, 1))
     merge_base = proc.stdout.decode("ascii", "replace").strip()
-    if proc.returncode != 0 or not SHA_RE.match(merge_base):
+    if proc.returncode != 0 or not SHA_RE.fullmatch(merge_base):
         raise Prerequisite("no_merge_base")
     ctx.merge_base = merge_base
     return ctx
@@ -252,7 +315,7 @@ def resolve_commit(git: Git, rev: str) -> str:
         raise Prerequisite("unresolved_revision")
     proc = git.run(["rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], ok=(0, 1, 128))
     sha = proc.stdout.decode("ascii", "replace").strip()
-    if proc.returncode != 0 or not SHA_RE.match(sha):
+    if proc.returncode != 0 or not SHA_RE.fullmatch(sha):
         raise Prerequisite("unresolved_revision")
     return sha
 
