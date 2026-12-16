@@ -59,6 +59,7 @@ MAX_LISTED_PER_FILE = 200  # unparsed-link fragments and table findings listed p
 ESCAPED, OTHER = "\x00", "\x01"
 MARKER_CHARS = ESCAPED + OTHER
 
+# at least two characters, as in CommonMark autolinks: `C:/x` is a drive path, not an external URL
 SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]+:")
 # an <a ...> or <img ...> tag: quoted attribute values may contain ">" (bounded: no unbounded rescans)
 HTML_TAG_RE = re.compile(r"<(a|img)\b((?:\"[^\"]*\"|'[^']*'|[^>\"']){0,1500})>", re.I)
@@ -166,27 +167,12 @@ def parse_markdown(parser: Any, blob: bytes) -> ParsedDoc | Unreadable:
 # ---------------------------------------------------------------------- table rows
 
 def split_row(line: str) -> list[str]:
-    """Cells of a GFM table row: an unescaped pipe always splits, also inside code spans."""
-    s = line.strip()
-    if s.startswith("|"):
-        s = s[1:]
+    """Cells of a GFM table row. A pipe splits, also inside a code span, unless the character
+    right before it is a backslash. GitHub does not count backslashes: `\\\\|` does not split."""
+    s = line.strip().removeprefix("|")
     if s.endswith("|") and not s.endswith("\\|"):
         s = s[:-1]
-    cells, cur, i = [], [], 0
-    while i < len(s):
-        ch = s[i]
-        if ch == "\\" and i + 1 < len(s):
-            cur.append(s[i:i + 2])
-            i += 2
-            continue
-        if ch == "|":
-            cells.append("".join(cur))
-            cur = []
-        else:
-            cur.append(ch)
-        i += 1
-    cells.append("".join(cur))
-    return cells
+    return re.split(r"(?<!\\)\|", s)
 
 
 def is_delimiter_row(line: str) -> bool:

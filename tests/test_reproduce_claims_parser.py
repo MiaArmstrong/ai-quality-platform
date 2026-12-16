@@ -515,6 +515,22 @@ class SizeCapAndHostileInputTests(RepoTestCase):
         self.assertEqual(["nesting_limit_reached"], unsupported_reasons(rec))
 
 
+class CodexEdgeCaseTests(ParserCase):
+    def test_a_pipe_after_any_number_of_backslashes_does_not_split(self):
+        # expected cells were read from GitHub's own rendering of these rows
+        cases = {r"| x | a\\|": 2, r"| x | a\\ |": 2, r"| x | a\|": 2, r"| x\\| y |": 1, r"| x\| y |": 1,
+                 r"| x\\\| y |": 1, r"| x | a\\\|": 2, r"x | a\\|b": 2, "| a | b |": 2, "a": 1}
+        for row, cells in cases.items():
+            with self.subTest(row=row):
+                self.assertEqual(cells, len(cm.split_row(row)))
+        code, rec = self.tables("| a | b |\n|---|---|\n| x | a\\\\|\n")
+        self.assertEqual((0, 0), (code, rec["defect_count"]))
+
+    def test_a_drive_letter_is_a_missing_path_not_an_external_url(self):
+        code, rec = self.links("[a](C:/docs/guide.md) [b](ab:thing)\n")
+        self.assertEqual((1, ["file_target_missing"], 1), (code, rules(rec), cats(rec)["external_not_fetched"]))
+
+
 class LongHeadingTests(ParserCase):
     def test_raw_html_headings_make_a_missing_anchor_unsupported_not_a_defect(self):
         code, rec = self.links('<h1 align="center">My Project</h1>\n\n[top](#my-project) [ok](README.md)\n')

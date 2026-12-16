@@ -315,7 +315,7 @@ What is checked:
   lines (renames are detected, so a pure rename adds none); an empty, deletion-only,
   binary-only or submodule/symlink-only diff is an empty population.
 
-Limits: external URLs (any scheme, including `mailto:`) are counted but never
+Limits: external URLs (any scheme of two or more characters, including `mailto:`; `C:/x` is a path) are counted but never
 fetched, so they are not part of the validated population, and bare URLs in text are
 not counted. Unsupported syntax is reported in the record and never counted as
 validated: raw HTML links and images with a non-external value, HTML tables, Markdown
