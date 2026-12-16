@@ -85,8 +85,13 @@ class TabAndListTests(Round2Base):
             with self.subTest(body=body[:6]):
                 started = time.monotonic()
                 code, rec = self.links(body + "\n" + GOOD)
-                self.assertLess(time.monotonic() - started, 15)
+                self.assertLess(time.monotonic() - started, 5)
                 self.assertNotEqual(2, code)
+
+    def test_link_parse_work_beyond_the_budget_is_reported_unsupported(self):
+        code, rec = self.links("[a](" * 70000 + "\n" + GOOD)
+        self.assertEqual(["scan_budget_exceeded"], unsupported_reasons(rec))
+        self.assertEqual(3, code, "nothing in the oversized file was validated")
 
 
 class InlineBoundaryTests(Round2Base):
