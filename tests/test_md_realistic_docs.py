@@ -150,8 +150,8 @@ CASES = [
 
     ("headings that start with an image or a tag", "doc.md",
      "# ![Logo](img/logo.png) Project\n\n# <img src=\"https://example.invalid/x.png\"> Title\n\n"
-     "[a](#-project) [b](#-title) [c](#project) [d](#title)\n",
-     [("anchor_not_found", 5), ("anchor_not_found", 5)], [], [], []),
+     "[a](#-project)\n[b](#-title)\n[c](#project)\n[d](#title)\n",
+     [("anchor_not_found", 7), ("anchor_not_found", 8)], [], [], []),
 
     ("div with a data-id attribute is not an anchor", "doc.md",
      "<div data-id=\"x\"></div>\n\n# Real\n\n[ok](#real) [bad](#data-id) [bad2](#x)\n",

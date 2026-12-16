@@ -327,9 +327,9 @@ class SilentTableShapeTests(ParserCase):
 class HeadingSlugTests(ParserCase):
     def test_leading_image_or_html_leaves_a_leading_hyphen_and_no_alt_text(self):
         md = ("# ![Logo](img/logo.png) Project\n\n# <img src=\"https://example.invalid/x.png\"> Title\n\n"
-              "[a](#-project) [b](#-title) [c](#project) [d](#title) [e](#logo-project)\n")
+              "[a](#-project)\n\n[b](#-title)\n\n[c](#project)\n\n[d](#title)\n\n[e](#logo-project)\n")
         code, rec = self.links(md, files={"img/logo.png": "x"})
-        self.assertEqual([("anchor_not_found", 5)] * 3, lines_of(rec))
+        self.assertEqual([("anchor_not_found", 9), ("anchor_not_found", 11), ("anchor_not_found", 13)], lines_of(rec))
 
 
 class FenceAndImageAltTests(ParserCase):
