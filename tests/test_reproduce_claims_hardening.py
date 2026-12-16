@@ -241,7 +241,9 @@ class RelativeAndRenameTests(RepoTestCase):
 
     def test_pure_rename_is_not_reported_as_added_whitespace(self):
         body = "".join(f"line {i}   \n" for i in range(10)) + "end\n"
-        code, rec = self.diff({"old.md": body}, {"old.md": None, "new.md": body})
+        repo, base, head = self.make({"old.md": body}, {"old.md": None, "new.md": body})
+        repo.git("config", "diff.renames", "false")  # the tool must not depend on this default
+        code, rec = run_check(repo, "diff-check", base, head)
         self.assertEqual(3, code, "a pure rename adds no lines")
         self.assertEqual([], rec["findings"])
         self.assertEqual(0, rec["population"]["count"])
@@ -256,6 +258,7 @@ class RelativeAndRenameTests(RepoTestCase):
     def test_renamed_markdown_is_part_of_the_changed_subset(self):
         body = "".join(f"line {i}\n" for i in range(10)) + "[a](README.md)\n"
         repo, base, head = self.make({"README.md": "x\n", "old.md": body}, {"old.md": None, "new.md": body})
+        repo.git("config", "diff.renames", "false")
         code, rec = run_check(repo, "md-links", base, head)
         self.assertEqual(["new.md"], rec["changed_subset"]["files"])
 
