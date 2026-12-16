@@ -1,7 +1,7 @@
 {
  "schema_version": "md-scan-corpus/v1",
- "description": "Synthetic Markdown snippets. `links` are the link and image destinations a CommonMark+GFM parser (markdown-it-py, used offline to derive the expectations, not a dependency) finds; `tables` is the number of GFM tables it finds. A table inside a list or blockquote counts toward `tables` and is reported by the tool as unsupported.",
- "cases": [
+ "description": "Synthetic Markdown snippets. `links` are the link and image destinations of the document; `tables` is the number of GFM tables (and HTML tables) in it, including tables inside lists and blockquotes. The expectations were first generated with markdown-it-py and are therefore NOT independent of the parser the tool uses. Every case was then reviewed by hand against the CommonMark 0.31 and GFM rules it exercises (links, reference definitions and their label forms, code spans and fences, indented code and list-item content offsets, HTML block types 1 and 2, backslash escapes, container interaction, GFM table header/delimiter rows and table interruption of a paragraph); the review found no case whose expectation contradicts the specification.",
+  "cases": [
   {
    "name": "plain inline link",
    "markdown": "[a](a.md)\n",
@@ -291,7 +291,7 @@
    "tables": 0
   },
   {
-   "name": "pre block ignored by scanner",
+   "name": "pre block content is literal text",
    "markdown": "<pre>\n[a](a.md)\n</pre>\n\n[b](b.md)\n",
    "links": [
     "b.md"
@@ -346,7 +346,7 @@
    "tables": 0
   },
   {
-   "name": "table in list is unsupported",
+   "name": "table in list item",
    "markdown": "- item\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n",
    "links": [],
    "tables": 1

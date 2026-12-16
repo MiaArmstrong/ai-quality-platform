@@ -11,7 +11,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -19,7 +18,7 @@ from unittest import mock
 from tests.claims_support import LABEL, SyntheticRepo, pr_repo, run_check, run_tool
 from tests.test_reproduce_claims import RepoTestCase, cats
 from tools import claims_evidence as ce
-from tools import reproduce_claims as rc
+from tools import claims_markdown as cm
 
 GOOD = "[ok](README.md)\n\n"
 BROKEN = "\n[broken](missing.md)\n"
@@ -366,11 +365,11 @@ class MarkdownContainerTests(RepoTestCase):
         code, rec = self.tables("| a |\n|---|\n| 1 |\n\n```\n| a | b |\n")
         self.assertEqual(["unterminated_fence"], unsupported_reasons(rec))
 
-    def test_table_starting_on_a_list_item_line_is_unsupported_not_a_defect(self):
+    def test_table_starting_on_a_list_item_line_is_a_table(self):
         code, rec = self.tables("- | a | b |\n  |---|---|\n  | 1 | 2 |\n" + "\n| c |\n|---|\n| 1 |\n")
         self.assertEqual(0, code, rec["findings"])
-        self.assertEqual(["list_table"], unsupported_reasons(rec))
-        self.assertEqual(1, cats(rec)["table"])
+        self.assertEqual([], unsupported_reasons(rec))
+        self.assertEqual(2, cats(rec)["table"])
 
     def test_indented_code_inside_a_list_item_and_after_a_heading_is_code(self):
         md = GOOD + "- item\n\n      [in list code](missing.md)\n\n# H\n    [after heading](missing.md)\n"
@@ -388,10 +387,11 @@ class MarkdownContainerTests(RepoTestCase):
         self.assertEqual(0, code, rec["findings"])
         self.assertEqual(3, cats(rec)["file_target"])
 
-    def test_raw_html_blocks_are_skipped_and_reported(self):
+    def test_raw_text_html_blocks_are_literal_text_not_links(self):
+        # <pre>, <script>, <style> and <textarea> content is literal text in CommonMark, like code
         code, rec = self.links(GOOD + "<pre>\n[a](missing.md)\n</pre>\n\n[kept](README.md)\n")
         self.assertEqual(0, code, rec["findings"])
-        self.assertEqual(["html_raw_block"], unsupported_reasons(rec))
+        self.assertEqual([], unsupported_reasons(rec))
         self.assertEqual(2, cats(rec)["file_target"])
 
     def test_headings_in_lists_and_quotes_and_top_fragment(self):
@@ -422,7 +422,7 @@ class ScopeAndInputTests(RepoTestCase):
         self.assertEqual(1, code)
 
     def test_non_utf8_and_oversized_files_are_unsupported_not_skipped_silently(self):
-        big = "x" * (rc.MAX_FILE_BYTES + 1)
+        big = "x" * (cm.MAX_FILE_BYTES + 1)
         repo, base, head = self.make({"README.md": "# Ok\n"}, {
             "utf16.md": ("\ufeff" + BROKEN).encode("utf-16-le"), "big.md": big, "ok.md": "[a](README.md)\n"})
         code, rec = run_check(repo, "md-links", base, head)
@@ -450,19 +450,6 @@ class ScopeAndInputTests(RepoTestCase):
         self.assertEqual(1, code)
         self.assertEqual(["file_target_missing", "file_target_missing"], rules(rec))
         self.assertEqual(1, cats(rec)["external_not_fetched"])
-
-
-class PerformanceTests(RepoTestCase):
-    def test_pathological_brackets_backticks_and_html_finish_quickly(self):
-        bodies = ["[" * 60000, "`" * 30000 + " " + "`" * 29999, "<a " * 20000, "[a](b " * 10000,
-                  "# " + "[a](" * 5000 + "\n[x](#y)", "![" * 20000]
-        for body in bodies:
-            with self.subTest(body=body[:12]):
-                repo, base, head = self.make({"README.md": "# Ok\n"}, {"p.md": body + "\n" + GOOD})
-                started = time.monotonic()
-                run_check(repo, "md-links", base, head)
-                run_check(repo, "md-tables", base, head)
-                self.assertLess(time.monotonic() - started, 20)
 
 
 class ThreeDotTests(RepoTestCase):

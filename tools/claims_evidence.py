@@ -1,6 +1,7 @@
 """Shared git access and evidence-record helpers for tools/reproduce_claims.py (issue #14).
 
-Python standard library plus the git binary only. Every git call is a fixed argv
+Python standard library plus the git binary only (the Markdown parser lives in
+tools/claims_markdown.py). Every git call is a fixed argv
 list (no shell), runs with an isolated environment (no system or global git
 configuration, no hooks, no fsmonitor, no prompts), and only READS git objects.
 Nothing here writes to the repository, the working tree or the network.
@@ -14,7 +15,9 @@ Stable `missing_prerequisite` codes (exit status 2). Records never contain raw
 git stderr, tracebacks or local filesystem paths:
   git_not_found, git_too_old, not_a_git_repository, shallow_clone,
   unresolved_revision, no_merge_base, git_command_failed, local_attributes_present,
-  partial_clone, check_output_unparsed, internal_error.
+  partial_clone, check_output_unparsed, markdown_parser_missing, internal_error.
+`markdown_parser_missing` (md-links and md-tables only) means markdown-it-py is not
+installed in the interpreter running the tool; diff-check does not need it.
 
 Safety notes. git is resolved ONCE to an absolute path from absolute PATH entries
 that are neither the current directory nor inside the repository (on Windows a bare
@@ -34,7 +37,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 SCHEMA_VERSION = "claim-check-evidence/v1"
-TOOL_VERSION = "1"
+TOOL_VERSION = "2"
 EXIT_OK, EXIT_DEFECTS, EXIT_PREREQUISITE, EXIT_EMPTY = 0, 1, 2, 3
 # `git --attr-source` (attributes read from a tree, not the working tree) needs 2.40.
 MIN_GIT_ATTR_SOURCE = (2, 40)
@@ -42,7 +45,7 @@ PINNED_WHITESPACE = "blank-at-eol,space-before-tab,blank-at-eof"
 PREREQUISITE_CODES = (
     "git_not_found", "git_too_old", "not_a_git_repository", "shallow_clone",
     "unresolved_revision", "no_merge_base", "git_command_failed", "local_attributes_present",
-    "partial_clone", "check_output_unparsed", "internal_error",
+    "partial_clone", "check_output_unparsed", "markdown_parser_missing", "internal_error",
 )
 SHA_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 REPOSITORY_LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*){0,3}")

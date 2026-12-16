@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "claim-check-evidence/v1",
   "title": "Claim-check evidence record",
-  "description": "Raw evidence record printed by tools/reproduce_claims.py (subcommands md-links, md-tables, diff-check) for one run against pinned git revisions (issue #14). This schema checks SHAPE and required-when rules only. A record is evidence of a run only if the tool really ran; nothing in the record can prove that, and record_sha256 is a digest of the record's own canonical JSON (sorted keys, separators ',' and ':', UTF-8, ensure_ascii false, record_sha256 excluded), not a signature. A clean record means the checked population had no defects; it does not mean the pull request is correct. Records never contain local paths, raw git stderr or tracebacks. The tool reads git objects at the head revision only; it never reads the working tree. Exit status: 0 clean and population non-empty; 1 defects; 2 prerequisite or usage problem (missing_prerequisite holds a stable code); 3 empty or vacuous population. FIELD MAPPING frozen for the stage-ledger `evidence` object added in a later change (the ledger schema is not changed here): tool -> evidence.tool; tool_versions -> evidence.tool_versions; exit_status -> evidence.exit_status; observed_result -> evidence.observed_result; ran_in -> evidence.ran_in (repository, base_revision, head_revision; merge_base is extra); population -> evidence.population (unit, count, files; by_category, total_found and changed_files are extra); changed_subset -> evidence.changed_subset (the part of the population in files the PR changed; null for diff-check, whose whole population is changed files); check_config -> evidence.check_config (scope, --paths, unmatched globs, pinned whitespace rules, attribute overrides, whether the PR changed the attributes file, and the informational masked_link_like / masked_table_like counters); defect_count -> evidence.defect_count; unsupported_count -> evidence.unsupported_count; record_sha256 -> evidence.record_sha256; the whole record is the artifact referenced by evidence.record_ref; claimed_comparison is compared with the ledger claim's claimed_population.",
+  "description": "Raw evidence record printed by tools/reproduce_claims.py (subcommands md-links, md-tables, diff-check) for one run against pinned git revisions (issue #14). This schema checks SHAPE and required-when rules only. A record is evidence of a run only if the tool really ran; nothing in the record can prove that, and record_sha256 is a digest of the record's own canonical JSON (sorted keys, separators ',' and ':', UTF-8, ensure_ascii false, record_sha256 excluded), not a signature. A clean record means the checked population had no defects; it does not mean the pull request is correct. Records never contain local paths, raw git stderr or tracebacks. The tool reads git objects at the head revision only; it never reads the working tree. md-links and md-tables parse Markdown with markdown-it-py (CommonMark plus GFM tables); a record from them says only that the constructs the tool recognises were checked, and every construct it cannot check is listed under unsupported. Exit status: 0 clean and population non-empty; 1 defects; 2 prerequisite or usage problem (missing_prerequisite holds a stable code); 3 empty or vacuous population. FIELD MAPPING frozen for the stage-ledger `evidence` object added in a later change (the ledger schema is not changed here): tool -> evidence.tool; tool_versions -> evidence.tool_versions (includes the markdown-it-py version for md-links and md-tables); exit_status -> evidence.exit_status; observed_result -> evidence.observed_result; ran_in -> evidence.ran_in (repository, base_revision, head_revision; merge_base is extra); population -> evidence.population (unit, count, files; by_category, total_found and changed_files are extra); changed_subset -> evidence.changed_subset (the part of the population in files the PR changed; null for diff-check, whose whole population is changed files); check_config -> evidence.check_config (scope, --paths, unmatched globs, pinned whitespace rules, attribute overrides, whether the PR changed the attributes file); defect_count -> evidence.defect_count; unsupported_count -> evidence.unsupported_count; record_sha256 -> evidence.record_sha256; the whole record is the artifact referenced by evidence.record_ref; claimed_comparison is compared with the ledger claim's claimed_population.",
   "type": "object",
   "required": [
     "schema_version", "check", "tool", "tool_versions", "ran_in", "check_config", "population",
@@ -33,11 +33,8 @@
     },
     "check_config": {
       "type": "object",
-      "description": "Run configuration. Informational counters never affect defect_count, unsupported_count or the exit status: masked_link_like counts '](' occurrences and masked_table_like counts table delimiter rows that sit in regions the scanner treated as code or comments (md-links and md-tables respectively), so a block-scanner mistake leaves a trace.",
-      "properties": {
-        "masked_link_like": {"type": "integer", "minimum": 0},
-        "masked_table_like": {"type": "integer", "minimum": 0}
-      }
+      "description": "Run configuration: scope (all_markdown_at_head or paths), the --paths globs and the globs that matched nothing (md-links, md-tables); core_whitespace, attributes_source, head_gitattributes_with_whitespace, attribute_overrides and attributes_changed_by_pr (diff-check).",
+      "additionalProperties": true
     },
     "population": {
       "oneOf": [{"type": "null"}, {"$ref": "#/$defs/population"}],
@@ -101,7 +98,7 @@
     "missing_prerequisite": {
       "oneOf": [
         {"type": "null"},
-        {"enum": ["git_not_found", "git_too_old", "not_a_git_repository", "shallow_clone", "unresolved_revision", "no_merge_base", "git_command_failed", "local_attributes_present", "partial_clone", "check_output_unparsed", "internal_error"]}
+        {"enum": ["git_not_found", "git_too_old", "not_a_git_repository", "shallow_clone", "unresolved_revision", "no_merge_base", "git_command_failed", "local_attributes_present", "partial_clone", "check_output_unparsed", "markdown_parser_missing", "internal_error"]}
       ]
     },
     "record_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}

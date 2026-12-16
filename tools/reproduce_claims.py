@@ -12,13 +12,16 @@ Usage:
   reproduce_claims.py <subcommand> --repository LABEL --base REV --head REV
       [--repo DIR] [--paths GLOB ...] [--claimed CATEGORY=N ...] [--json]
 
-Safety: Python standard library plus the git binary, fixed argv lists, no shell. The
-tool itself writes nothing and opens no network connection; git is resolved to an
-absolute path outside the repository, replacement objects, lazy fetching and every
-network protocol are disabled, and partial clones are refused. Content is read from
-git objects at --head; the tool does not read the working tree. --repository is a required label (for example owner/name)
-and is never derived from the local path. Records contain no raw git stderr, no
-tracebacks and no local paths.
+Safety: diff-check uses the Python standard library plus the git binary. md-links and
+md-tables also need markdown-it-py (requirements-dev.txt); without it they exit 2 with
+`missing_prerequisite` = markdown_parser_missing. The parser is imported from the
+interpreter's own packages, never from the repository being checked. Fixed argv lists, no
+shell. The tool itself writes nothing and opens no network connection; git is resolved to
+an absolute path outside the repository, replacement objects, lazy fetching and every
+network protocol are disabled, and partial clones are refused. Content is read from git
+objects at --head; the tool does not read the working tree. --repository is a required
+label (for example owner/name) and is never derived from the local path. Records contain
+no raw git stderr, no tracebacks and no local paths.
 
 Exit codes: 0 clean and the population is non-empty; 1 defects found;
 2 prerequisite or usage problem (stable code in `missing_prerequisite`);
@@ -44,8 +47,7 @@ so the two PRs agree; the ledger itself is NOT part of this change):
   record.changed_subset   -> evidence.changed_subset (null for diff-check)
   record.check_config     -> evidence.check_config (scope, --paths, unmatched globs,
                              pinned whitespace rules, attribute overrides, whether
-                             the PR changed the attributes file, and the informational
-                             masked_link_like / masked_table_like counters)
+                             the PR changed the attributes file)
   record.defect_count     -> evidence.defect_count
   record.unsupported_count-> evidence.unsupported_count
   record.record_sha256    -> evidence.record_sha256
@@ -59,18 +61,39 @@ Scope and limits (documented, not hidden):
 - External URLs (any scheme, including mailto) are counted but never fetched, so
   they are not part of the validated population. Bare URLs in text (no link syntax)
   are not counted at all.
-- Unsupported syntax is reported in `unsupported`, never counted as validated:
-  raw HTML links/tables, `<pre>`/`<script>`/`<style>`/`<textarea>` blocks, tables in
-  list items or blockquotes, fragments on non-Markdown/symlink/submodule targets,
-  files over 1 MB or not UTF-8, and any code fence or HTML comment still open at the
-  end of a file. NOT detected (still silently parsed or skipped): links inside
-  other HTML blocks that have no blank line (for example `<details>` content),
-  indented-code and lazy-continuation corner cases, and anything the block scanner
-  mis-classifies; it is a bounded scanner, not a full CommonMark parser.
-- Anchors are checked against ATX headings (GitHub slug rule; headings in lists
-  and quotes count). Setext headings and raw HTML anchors are unsupported: an anchor
-  that is not found in a file that uses them is reported as unsupported, not as a
-  defect. `#top` is accepted.
+- What md-links recognises (it does not check "all links"): inline links, images,
+  reference links and definitions, autolinks and, from raw HTML, `<a href>` and
+  `<img src>` whose value is an external URL. Markdown is parsed with markdown-it-py
+  (CommonMark plus GFM tables); code spans, code blocks and HTML comments are never
+  links. A reference link with no definition (`[x][ref]`, `[x][]`) is a defect even
+  though the parser renders it as text; for that reason prose such as `a[0][1]` is also
+  reported. Reference definitions count once where they are used (or once where they are
+  defined when no link uses them); footnote labels (`[^n]`) are not links.
+- What md-tables recognises: GFM tables as the parser finds them, including tables in
+  lists and blockquotes. Cells are recounted from the source line (an unescaped pipe
+  always splits a cell, also inside a code span, as on GitHub) because the parser drops
+  cells beyond the header width. A header/delimiter pair with different cell counts is
+  reported as "not a table in GFM", also when the parser alone would accept it.
+- Unsupported syntax is reported in `unsupported`, never counted as validated: raw HTML
+  links or images with a non-external value, `<table>` HTML, Markdown link syntax inside
+  an HTML block (it is not rendered as a link), an inline link the parser rejected (for
+  example a space in the destination), a reference whose label contains markup or that
+  the parser did not resolve although it is defined, a line that looks like a reference
+  definition but is still text, fragments on non-Markdown/symlink/submodule targets,
+  code fences and HTML comments that are never closed, nesting beyond the parser's
+  limit, files over 200,000 bytes (the parser's cost grows with file size) and files
+  that are not UTF-8. A footnote's indented continuation paragraph is parsed as
+  indented code, so its links are not checked: a file with footnotes and an indented
+  block that holds `[` reports `footnote_continuation_not_scanned`.
+- NOT detected: link syntax the parser handles differently from GitHub (the tool
+  follows markdown-it-py, CommonMark 0.31 plus GFM tables), bare URLs and GFM
+  autolink literals, and anything in a link-like construct that renders as text on
+  purpose. Line numbers are the block's start line plus the line breaks inside the
+  paragraph: exact in ordinary text, at worst the block's first line.
+- Anchors are checked against headings (ATX and setext; GitHub slug rule; headings in
+  lists and quotes count). A file with raw HTML `id=` or `name=` anchors makes a missing
+  anchor unsupported instead of a defect, as does a file with unsupported constructs
+  above. `#top` is accepted.
 - A link that differs from a tree path only by letter case is a `case_mismatch`
   warning (it fails on case-sensitive file systems) and is not a defect.
 - diff-check reads attributes from --head (`git --attr-source`) for every call, pins
@@ -89,16 +112,12 @@ Scope and limits (documented, not hidden):
 from __future__ import annotations
 
 import argparse
-import bisect
 import fnmatch
-import html
 import json
 import posixpath
 import re
 import sys
-import unicodedata
 from collections import Counter
-from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.parse import unquote
 
@@ -107,11 +126,14 @@ if __package__ in (None, ""):  # run as a script: make `tools` importable
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools import claims_evidence as ce  # noqa: E402
+from tools import claims_markdown as cm  # noqa: E402
 from tools.claims_evidence import (  # noqa: E402
     EXIT_DEFECTS, EXIT_EMPTY, EXIT_OK, EXIT_PREREQUISITE, SYMLINK_MODE, SUBMODULE_MODE,
     Context, Prerequisite,
 )
 
+SCHEME_RE = cm.SCHEME_RE
+LINE_ANCHOR_RE = re.compile(r"^L\d+(?:C\d+)?(?:-L\d+(?:C\d+)?)?$")
 LINK_VALIDATED = ("file_target", "anchor", "image", "case_mismatch", "undefined_reference")
 LINK_CATEGORIES = (*LINK_VALIDATED, "external_not_fetched", "unsupported")
 TABLE_VALIDATED = ("table", "not_a_table")
@@ -132,7 +154,6 @@ class Tally:
         self.sub: Counter[str] = Counter()
         self.findings: list[dict[str, Any]] = []
         self.unsupported: list[dict[str, Any]] = []
-        self.masked: Counter[str] = Counter()  # informational: link/table-like text in masked regions
 
     def count(self, file: str, category: str, n: int = 1) -> None:
         self.all[category] += n
@@ -185,578 +206,11 @@ def apply_tally(record: dict[str, Any], tally: Tally, unit: str, files: list[str
     }
 
 
-# ------------------------------------------------------------------ block-level scan
-
-MAX_FILE_BYTES = 300_000  # larger Markdown files are reported as unsupported, not scanned
-MAX_PART = 2000  # longest link destination or title that is parsed
-MAX_NESTING = 100  # deepest list nesting that is parsed
-SCAN_BUDGET = 1_500_000  # inline-parse steps allowed per file before it is reported unsupported
-HEADING_CAP = 1000  # longest heading text rendered for a slug
-
-FENCE_OPEN_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
-FENCE_CLOSE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})[ \t]*$")
-QUOTE_PREFIX_RE = re.compile(r"^ {0,3}>[ \t]?")
-LIST_MARKER_RE = re.compile(r"^( {0,3})([-*+]|\d{1,9}[.)])([ \t]+|$)")
-HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*))?$")
-THEMATIC_RE = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
-SETEXT_RE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
-HTML_ANCHOR_RE = re.compile(r"<[a-zA-Z][^>]{0,300}?\b(?:id|name)\s*=", re.I)
-BLOCK_COMMENT_RE = re.compile(r"^ {0,3}<!--")
-RAW_HTML_OPEN_RE = re.compile(r"^ {0,3}<(pre|script|style|textarea)(?=[\s>]|$)", re.I)
-RAW_HTML_CLOSE = {n: re.compile(rf"</{n}\s*>", re.I) for n in ("pre", "script", "style", "textarea")}
-
-
-@dataclass
-class LineInfo:
-    masked: str  # content relative to its containers (quote and list markers removed); code blanked
-    in_list: bool
-    quote: bool
-    indent: int
-    starts_block: bool = False  # inline constructs (code spans, comments, links) cannot cross into this line
-
-
-@dataclass
-class BlockScan:
-    infos: list[LineInfo]
-    notes: list[tuple[int, str, str]]  # (line, reason, detail) for unsupported constructs
-    masked_link_like: int = 0  # "](" inside regions treated as code or comments (informational)
-    masked_table_like: int = 0  # table delimiter rows inside regions treated as code or comments
-
-
-def split_lines(text: str) -> list[str]:
-    return re.split(r"\r\n|\n|\r", text.lstrip("\ufeff"))
-
-
-def leading_width(line: str) -> int:
-    width = 0
-    for ch in line:
-        if ch == " ":
-            width += 1
-        elif ch == "\t":
-            width += 4 - width % 4
-        else:
-            break
-    return width
-
-
-def strip_quotes(line: str) -> tuple[str, int]:
-    depth = 0
-    while True:
-        m = QUOTE_PREFIX_RE.match(line)
-        if not m:
-            return line, depth
-        line, depth = line[m.end():], depth + 1
-
-
-def starts_block(rest: str) -> bool:
-    return bool(HEADING_RE.match(rest) or FENCE_OPEN_RE.match(rest) or THEMATIC_RE.match(rest)
-                or QUOTE_PREFIX_RE.match(rest) or LIST_MARKER_RE.match(rest))
-
-
-def scan_blocks(lines: list[str]) -> BlockScan:
-    """Container-aware block pass: blank fenced code, indented code, raw HTML blocks and
-    block-level comments, and strip quote and list markers so that every remaining line is
-    expressed relative to its container. A fence, comment or raw HTML block ends with its
-    container; anything still open at the end of the file is reported in `notes` instead of
-    silently hiding the rest. `masked_link_like` and `masked_table_like` count link-like
-    text and table delimiter rows that sit in regions treated as code or comments, so a
-    scanner mistake leaves a trace."""
-    infos: list[LineInfo] = []
-    notes: list[tuple[int, str, str]] = []
-    scan = BlockScan(infos, notes)
-    fence: dict[str, Any] | None = None
-    raw_html: dict[str, Any] | None = None
-    comment: dict[str, Any] | None = None
-    stack: list[int] = []  # content indent (in post-quote coordinates) of each open list item
-    para_open = False
-    too_deep_noted = False
-    block_ended = False  # previous line was a heading, thematic break or table-like row
-
-    def masked(n_line: int, text: str, in_list: bool, q: int, rel: int = 0) -> None:
-        scan.masked_link_like += text.count("](")
-        scan.masked_table_like += 1 if is_delimiter_row(text.strip()) else 0
-        infos.append(LineInfo("", in_list, q > 0, rel, True))
-
-    for n, raw in enumerate(lines, 1):
-        rest, q = strip_quotes(raw)
-        rest = rest.expandtabs(4)  # columns, not characters, so slices and indents agree
-        text = rest.strip()
-        ind = leading_width(rest)
-        if fence is not None and (q < fence["q"] or (text and ind < fence["indent"])):
-            fence = None  # the container ended, so the fence ended with it
-        if raw_html is not None and (q < raw_html["q"] or (text and ind < raw_html["indent"])):
-            raw_html = None
-        if comment is not None and (q < comment["q"] or (text and ind < comment["indent"])):
-            comment = None
-        if fence is not None:
-            inner = rest[fence["indent"]:] if ind >= fence["indent"] else rest.lstrip()
-            m = FENCE_CLOSE_RE.match(inner)
-            if m and m["fence"][0] == fence["char"] and len(m["fence"]) >= fence["len"]:
-                fence, para_open = None, False
-                infos.append(LineInfo("", bool(stack), q > 0, 0, True))
-            else:
-                masked(n, inner, bool(stack), q)
-            continue
-        if raw_html is not None:
-            if raw_html["close"].search(raw):
-                raw_html = None
-            masked(n, rest, bool(stack), q)
-            continue
-        if comment is not None:
-            if "-->" in raw:
-                comment = None
-            masked(n, rest, bool(stack), q)
-            continue
-        prev_container = (infos[-1].in_list, infos[-1].quote) if infos else (False, False)
-        popped = False
-        if text:
-            while stack and ind < stack[-1]:
-                if para_open and not starts_block(rest):
-                    break  # lazy paragraph continuation stays in the list item
-                stack.pop()
-                para_open = False
-                popped = True
-        base = stack[-1] if stack else 0
-        cur = (rest[base:] if ind >= base else rest) if text else ""
-        marker_here = False
-        thematic = bool(text) and bool(THEMATIC_RE.match(cur))
-        while text and not thematic:
-            m = LIST_MARKER_RE.match(cur)
-            if not m:
-                break
-            marker, ws = m.group(2), m.group(3)
-            after = cur[m.end():]
-            if para_open and (not after.strip() or (marker[0].isdigit() and marker[:-1] != "1")):
-                break  # cannot interrupt a paragraph
-            if len(stack) >= MAX_NESTING:
-                if not too_deep_noted:
-                    notes.append((n, "list_nesting_too_deep", f"list nesting deeper than {MAX_NESTING} is not parsed"))
-                    too_deep_noted = True
-                break
-            consumed = len(m.group(1)) + len(marker)
-            if not ws:
-                spaces = 0
-            elif not after.strip() or len(ws) > 4:
-                spaces = 1
-            else:
-                spaces = len(ws)
-            stack.append(base + consumed + spaces)
-            base = stack[-1]
-            cur = cur[consumed + spaces:]
-            para_open = False
-            marker_here = True
-        if text:
-            cur, q_in = strip_quotes(cur)
-            q += q_in
-        rel = leading_width(cur)
-        ctext = cur.strip()
-        in_list, quote = bool(stack), q > 0
-        if not ctext:
-            para_open = False
-            infos.append(LineInfo("", in_list, quote, 0, True))
-            continue
-        if BLOCK_COMMENT_RE.match(cur):
-            start = cur.index("<!--")
-            if not (cur.startswith("<!-->", start) or cur.startswith("<!--->", start)) and "-->" not in cur[start + 4:]:
-                comment = {"q": q, "indent": base, "line": n}
-            para_open = False
-            masked(n, cur, in_list, q, rel)
-            continue
-        m = RAW_HTML_OPEN_RE.match(cur)
-        if m:
-            closing = RAW_HTML_CLOSE[m.group(1).lower()]
-            notes.append((n, "html_raw_block", f"<{m.group(1).lower()}> block content is not scanned"))
-            if not closing.search(cur):
-                raw_html = {"close": closing, "q": q, "indent": base, "line": n}
-            para_open = False
-            masked(n, cur, in_list, q, rel)
-            continue
-        if rel >= 4 and not para_open:
-            masked(n, cur, in_list, q, rel)  # indented code block
-            continue
-        fm = FENCE_OPEN_RE.match(cur) if rel <= 3 else None
-        if fm and not (fm["fence"][0] == "`" and "`" in fm["info"]):
-            fence = {"char": fm["fence"][0], "len": len(fm["fence"]), "q": q, "indent": base, "line": n}
-            para_open = False
-            infos.append(LineInfo("", in_list, quote, rel, True))
-            continue
-        heading = bool(HEADING_RE.match(cur))
-        para_open = not (heading or thematic or (para_open and SETEXT_RE.match(cur)))
-        boundary = (marker_here or popped or heading or thematic or "|" in cur or block_ended
-                    or prev_container != (in_list, quote))
-        block_ended = heading or thematic or "|" in cur
-        infos.append(LineInfo(cur, in_list, quote, rel, boundary))
-    if fence is not None:
-        notes.append((fence["line"], "unterminated_fence", "code fence is still open at the end of the file; its content is not scanned"))
-    if comment is not None:
-        notes.append((comment["line"], "unterminated_html_comment", "HTML comment is still open at the end of the file; the rest of the file is not scanned"))
-    if raw_html is not None:
-        notes.append((raw_html["line"], "unterminated_html_raw_block", "raw HTML block is still open at the end of the file"))
-    return scan
-
-
-def block_mask(lines: list[str]) -> list[LineInfo]:
-    return scan_blocks(lines).infos
-
-
-def mask_inline(text: str, hard: frozenset[int] | set[int] = frozenset(), stats: dict[str, int] | None = None) -> str:
-    """Blank inline code spans and inline HTML comments, in one left-to-right pass.
-
-    `hard` holds newline positions that start a new block (list item, heading, table
-    row, container change): nothing inline crosses them.
-
-    A backslash escapes the next character outside code spans; a span or comment never
-    crosses a blank line; a comment opener inside a code span is not a comment. Linear
-    apart from bisect lookups.
-    """
-    n = len(text)
-    out = list(text)
-    boundaries = sorted({m.start() for m in re.finditer(r"\n[ \t]*(?=\n|\Z)", text)} | set(hard))
-    runs: dict[int, list[int]] = {}
-    for m in re.finditer(r"`+", text):
-        runs.setdefault(m.end() - m.start(), []).append(m.start())
-
-    def boundary_between(lo: int, hi: int) -> bool:
-        k = bisect.bisect_left(boundaries, lo)
-        return k < len(boundaries) and boundaries[k] < hi
-
-    def blank(lo: int, hi: int) -> None:
-        if stats is not None:
-            stats["masked_link_like"] = stats.get("masked_link_like", 0) + text.count("](", lo, hi)
-        for p in range(lo, hi):
-            if out[p] != "\n":
-                out[p] = " "
-
-    i = 0
-    while i < n:
-        c = text[i]
-        if c == "\\":
-            i += 2
-        elif c == "`":
-            j = i
-            while j < n and text[j] == "`":
-                j += 1
-            starts = runs.get(j - i, [])
-            k = bisect.bisect_left(starts, j)
-            if k < len(starts) and not boundary_between(j, starts[k]):
-                end = starts[k] + (j - i)
-                blank(i, end)
-                i = end
-            else:
-                i = j
-        elif c == "<" and (text.startswith("<!-->", i) or text.startswith("<!--->", i)):
-            i += 5 if text.startswith("<!-->", i) else 6  # empty comments, closed immediately
-        elif c == "<" and text.startswith("<!--", i):
-            end = text.find("-->", i + 4)
-            if end != -1 and not boundary_between(i, end):
-                blank(i, end + 3)
-                i = end + 3
-            else:
-                i += 1
-        else:
-            i += 1
-    return "".join(out)
-
-
-# ------------------------------------------------------------------------ headings
-
-def render_heading_text(text: str) -> str:
-    """Rendered text of an ATX heading, with code spans lifted out first so that their
-    content (underscores, angle brackets) is not treated as emphasis or HTML."""
-    text = text[:HEADING_CAP]
-    lifted: list[str] = []
-
-    def lift(m: re.Match[str]) -> str:
-        lifted.append(m.group(2))
-        return f"\ue000{len(lifted) - 1}\ue001"
-
-    text = re.sub(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", lift, text)
-    text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"\[([^\]]*)\]\[[^\]]*\]", r"\1", text)
-    text = re.sub(r"</?[A-Za-z][^>]*>", "", text)
-    text = re.sub(r"(\*\*|\*|~~)", "", text)
-    text = re.sub(r"(?<![\w])_+([^_]+?)_+(?![\w])", r"\1", text)
-    text = re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", text)
-    text = html.unescape(text).strip()
-    return re.sub("\ue000(\\d+)\ue001", lambda m: lifted[int(m.group(1))], text)
-
-
-def github_slug(rendered: str) -> str:
-    kept = "".join(
-        ch for ch in rendered.lower()
-        if ch.isalnum() or ch in " -_" or unicodedata.category(ch).startswith("M")
-    )
-    return kept.replace(" ", "-")
-
-
-def heading_slugs(infos: list[LineInfo]) -> list[str]:
-    used: set[str] = set()
-    counters: dict[str, int] = {}
-    slugs: list[str] = []
-    for info in infos:
-        m = HEADING_RE.match(info.masked)
-        if not m:
-            continue
-        body = re.sub(r"(^|[ \t]+)#+[ \t]*$", "", m.group(2) or "")
-        base = github_slug(render_heading_text(body))
-        slug, n = base, counters.get(base, 0)
-        while slug in used:
-            n += 1
-            slug = f"{base}-{n}"
-        counters[base] = n
-        used.add(slug)
-        slugs.append(slug)
-    return slugs
-
-
-def has_unsupported_anchor_syntax(infos: list[LineInfo]) -> bool:
-    prev = ""
-    for info in infos:
-        line = info.masked
-        if SETEXT_RE.match(line) and prev.strip() and not HEADING_RE.match(prev) \
-                and not THEMATIC_RE.match(line) and "|" not in prev:
-            return True
-        if len(line) > HEADING_CAP and HEADING_RE.match(line):
-            return True
-        prev = line
-    return bool(HTML_ANCHOR_RE.search("\n".join(i.masked for i in infos)))
-
-
-# ----------------------------------------------------------------------- link parse
-
-DEF_RE = re.compile(
-    r"^ {0,3}\[(?P<label>(?:[^\]\\\[]|\\.)+)\]:[ \t]*(?P<dest><[^>\n]*>|\S+)(?P<rest>.*)$"
-)
-DEF_REST_RE = re.compile(r"(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?[ \t]*")
-DEF_LABEL_ONLY_RE = re.compile(r"^ {0,3}\[(?P<label>(?:[^\]\\\[]|\\.)+)\]:[ \t]*$")
-SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]+:")
-AUTOLINK_RE = re.compile(r"<([A-Za-z][A-Za-z0-9+.\-]{1,31}:[^\s<>]*)>")
-EMAIL_AUTOLINK_RE = re.compile(r"<([A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+)>")
-HTML_LINK_RE = re.compile(r"<(?:a|img)\s[^>]{0,500}?\b(?:href|src)\s*=", re.I)
-LINE_ANCHOR_RE = re.compile(r"^L\d+(?:C\d+)?(?:-L\d+(?:C\d+)?)?$")
-
-
-@dataclass
-class LinkItem:
-    line: int
-    kind: str  # inline | image | autolink | reference | reference_image | definition | html
-    dest: str | None  # raw destination, None when unsupported/undefined
-    problem: str = ""  # undefined_reference | unparseable | html_link
-    detail: str = ""
-
-
-def normalize_label(label: str) -> str:
-    return re.sub(r"\s+", " ", label.strip()).casefold()
-
-
-def bracket_pairs(t: str, hard: frozenset[int] | set[int] = frozenset()) -> dict[int, int]:
-    """Matching `[` -> `]` positions in one pass (a paragraph break clears open brackets)."""
-    pairs: dict[int, int] = {}
-    stack: list[int] = []
-    n, i = len(t), 0
-    while i < n:
-        c = t[i]
-        if c == "\\":
-            i += 2
-            continue
-        if c == "[":
-            stack.append(i)
-        elif c == "]":
-            if stack:
-                pairs[stack.pop()] = i
-        elif c == "\n" and (i in hard or (i + 1 < n and re.match(r"[ \t]*(?:\n|$)", t[i + 1:i + 100]))):
-            stack.clear()
-        i += 1
-    return pairs
-
-
-class ScanBudgetExceeded(Exception):
-    """A file needs more inline-parse work than SCAN_BUDGET allows."""
-
-
-def parse_inline_destination(t: str, p: int, budget: list[int] | None = None) -> tuple[str, int] | None:
-    n, q = len(t), p + 1
-    if budget is not None:
-        budget[0] -= 1
-        if budget[0] < 0:
-            raise ScanBudgetExceeded()
-
-    def skip_ws(pos: int) -> int:
-        newlines = 0
-        while pos < n and t[pos] in " \t\n":
-            newlines += t[pos] == "\n"
-            if newlines > 1:
-                return -1
-            pos += 1
-        return pos
-
-    q = skip_ws(q)
-    if q < 0 or q >= n:
-        return None
-    if t[q] == "<":
-        r = q + 1
-        while r < n and t[r] not in ">\n" and r - q < MAX_PART:
-            r += 2 if t[r] == "\\" else 1
-        if r >= n or t[r] != ">":
-            return None
-        if budget is not None:
-            budget[0] -= r - q
-        dest, q = t[q + 1:r], r + 1
-    else:
-        depth, r = 0, q
-        while r < n and r - q < MAX_PART:
-            ch = t[r]
-            if ch == "\\":
-                r += 2
-                continue
-            if ch in " \t\n" or ord(ch) < 32:
-                break
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                if depth == 0:
-                    break
-                depth -= 1
-            r += 1
-        if budget is not None:
-            budget[0] -= r - q
-            if budget[0] < 0:
-                raise ScanBudgetExceeded()
-        if depth != 0 or r - q >= MAX_PART:
-            return None
-        dest, q = t[q:r], r
-    q = skip_ws(q)
-    if q < 0 or q >= n:
-        return None
-    if t[q] in "\"'(":
-        closer = ")" if t[q] == "(" else t[q]
-        r = q + 1
-        while r < n and t[r] != closer and r - q < MAX_PART:
-            r += 2 if t[r] == "\\" else 1
-        if budget is not None:
-            budget[0] -= r - q
-        if r >= n or t[r] != closer:
-            return None
-        q = skip_ws(r + 1)
-        if q < 0 or q >= n:
-            return None
-    return (dest, q + 1) if t[q] == ")" else None
-
-
-def extract_links(infos: list[LineInfo], stats: dict[str, int] | None = None) -> list[LinkItem]:
-    """Link occurrences in the masked document (code and comments already blanked)."""
-    lines = [i.masked for i in infos]
-    defs: dict[str, tuple[str, int]] = {}
-    idx = 0
-    while idx < len(lines):
-        line = lines[idx]
-        m = DEF_RE.match(line)
-        if m and not m["label"].startswith("^") and DEF_REST_RE.fullmatch(m["rest"]):
-            dest = m["dest"][1:-1] if m["dest"].startswith("<") else m["dest"]
-            defs.setdefault(normalize_label(m["label"]), (dest, idx + 1))
-            lines[idx] = ""
-        elif idx + 1 < len(lines) and (m := DEF_LABEL_ONLY_RE.match(line)) and not m["label"].startswith("^"):
-            m2 = re.match(r"^[ \t]*(<[^>\n]*>|\S+)(?P<rest>.*)$", lines[idx + 1])
-            if m2 and DEF_REST_RE.fullmatch(m2["rest"]):
-                dest = m2.group(1)[1:-1] if m2.group(1).startswith("<") else m2.group(1)
-                defs.setdefault(normalize_label(m["label"]), (dest, idx + 1))
-                lines[idx] = lines[idx + 1] = ""
-                idx += 1
-        idx += 1
-    hard: set[int] = set()
-    pos = 0
-    for idx, line in enumerate(lines):
-        if idx and infos[idx].starts_block:
-            hard.add(pos - 1)
-        pos += len(line) + 1
-    text = mask_inline("\n".join(lines), hard, stats)
-    budget = [SCAN_BUDGET]
-    starts = [0]
-    for m in re.finditer("\n", text):
-        starts.append(m.end())
-
-    def line_of(pos: int) -> int:
-        return bisect.bisect_right(starts, pos)
-
-    pairs = bracket_pairs(text, hard)
-    used: set[str] = set()
-    t = text
-    items: list[LinkItem] = []
-    skips: dict[int, int] = {}
-    n, i = len(t), 0
-    while i < n:
-        if i in skips:
-            i = skips[i]
-            continue
-        c = t[i]
-        if c == "\\":
-            i += 2
-            continue
-        if c == "<":
-            m = AUTOLINK_RE.match(t, i) or EMAIL_AUTOLINK_RE.match(t, i)
-            if m:
-                value = m.group(1)
-                items.append(LinkItem(line_of(i), "autolink", value if SCHEME_RE.match(value) else "mailto:" + value))
-                i = m.end()
-                continue
-            m = HTML_LINK_RE.match(t, i)
-            if m:
-                items.append(LinkItem(line_of(i), "html", None, "html_link", "raw HTML link or image tag"))
-                i = m.end()
-                continue
-            i += 1
-            continue
-        if c != "[":
-            i += 1
-            continue
-        image = i > 0 and t[i - 1] == "!" and not (i > 1 and t[i - 2] == "\\")
-        j = pairs.get(i)
-        if j is None:
-            i += 1
-            continue
-        inner = t[i + 1:j]
-        if inner.startswith("^"):
-            i = j + 1
-            continue
-        nxt = t[j + 1:j + 2]
-        line = line_of(i)
-        if nxt == "(":
-            parsed = parse_inline_destination(t, j + 1, budget)
-            if parsed:
-                items.append(LinkItem(line, "image" if image else "inline", parsed[0]))
-                skips[j + 1] = parsed[1]
-            else:
-                items.append(LinkItem(line, "inline", None, "unparseable", "inline link destination could not be parsed"))
-        elif nxt == "[":
-            k = pairs.get(j + 1)
-            if k is not None:
-                label = t[j + 2:k] if t[j + 2:k].strip() else inner
-                skips[j + 1] = k + 1
-                key = normalize_label(label)
-                if key in defs:
-                    used.add(key)
-                    items.append(LinkItem(line, "reference_image" if image else "reference", defs[key][0]))
-                else:
-                    items.append(LinkItem(line, "reference", None, "undefined_reference", f"undefined reference label [{key}]"))
-        elif normalize_label(inner) in defs:
-            key = normalize_label(inner)
-            used.add(key)
-            items.append(LinkItem(line, "reference_image" if image else "reference", defs[key][0]))
-        i += 1
-    for key, (dest, line) in defs.items():
-        if key not in used:
-            items.append(LinkItem(line, "definition", dest))
-    return items
-
-
 # -------------------------------------------------------------------- link checking
 
 def decode_destination(raw: str) -> tuple[str, str, str | None, bool]:
     """-> (path before percent-decoding, decoded path, decoded fragment or None, has fragment marker)."""
-    dest = re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", raw.strip())
-    dest = html.unescape(dest)
-    path, marker, frag = dest.partition("#")
+    path, marker, frag = raw.strip().partition("#")  # the parser already removed escapes and entities
     path = path.split("?", 1)[0]
     return path, unquote(path), (unquote(frag) if marker else None), bool(marker)
 
@@ -780,51 +234,30 @@ def resolve_repo_path(source_file: str, path: str) -> str | None:
     return "/".join(stack)
 
 
-@dataclass
-class MarkdownDoc:
-    scan: BlockScan | None
-    reason: str  # "" when readable, else file_too_large | not_utf8
-
-
-def parse_markdown(blob: bytes) -> MarkdownDoc:
-    """Block-scan one Markdown blob. Oversized or non-UTF-8 files are unsupported."""
-    if len(blob) > MAX_FILE_BYTES:
-        return MarkdownDoc(None, "file_too_large")
-    try:
-        text = blob.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return MarkdownDoc(None, "not_utf8")
-    return MarkdownDoc(scan_blocks(split_lines(text)), "")
-
-
 class LinkChecker:
-    def __init__(self, ctx: Context, tally: Tally):
-        self.ctx, self.tally = ctx, tally
+    def __init__(self, ctx: Context, tally: Tally, parser: Any):
+        self.ctx, self.tally, self.parser = ctx, tally, parser
         self.tree = ctx.tree()
         self._docs: dict[str, tuple[list[str], bool]] = {}
 
     def doc_anchors(self, path: str) -> tuple[list[str], bool]:
         if path not in self._docs:
             sha = self.tree.entries[path].sha
-            doc = parse_markdown(self.ctx.read_blobs([sha])[sha])
-            if doc.scan is None:
+            doc = cm.parse_markdown(self.parser, self.ctx.read_blobs([sha])[sha])
+            if isinstance(doc, cm.Unreadable):
                 self._docs[path] = ([], True)
             else:
-                infos = doc.scan.infos
-                self._docs[path] = (heading_slugs(infos), has_unsupported_anchor_syntax(infos) or bool(doc.scan.notes))
+                self._docs[path] = (doc.slugs, doc.anchors_unprovable)
         return self._docs[path]
 
-    def check(self, file: str, item: LinkItem) -> None:
+    def check(self, file: str, item: cm.LinkItem) -> None:
         t = self.tally
-        if item.problem == "html_link":
-            t.unsupported_item(file, item.line, "html_link", item.detail)
-            return
-        if item.problem == "unparseable":
-            t.unsupported_item(file, item.line, "unparseable_link_destination", item.detail)
-            return
         if item.problem == "undefined_reference":
             t.count(file, "undefined_reference")
             t.finding(file, item.line, "defect", "undefined_reference", "undefined_reference", item.detail)
+            return
+        if item.problem:  # anything else the parser could not turn into a checkable link
+            t.unsupported_item(file, item.line, item.problem, item.detail)
             return
         assert item.dest is not None
         is_image = item.kind in ("image", "reference_image")
@@ -877,7 +310,7 @@ class LinkChecker:
             return "case_mismatch", sorted(folded)[0]
         return "missing", target
 
-    def check_fragment(self, file: str, item: LinkItem, category: str, target: str, frag: str,
+    def check_fragment(self, file: str, item: cm.LinkItem, category: str, target: str, frag: str,
                        shown: str, is_image: bool) -> None:
         t, tree = self.tally, self.tree
         entry = tree.entries.get(target)
@@ -908,92 +341,6 @@ class LinkChecker:
         else:
             t.count(file, category)
             t.finding(file, item.line, "defect", "anchor_not_found", category, shown)
-
-
-# --------------------------------------------------------------------- table parse
-
-DELIM_CELL_RE = re.compile(r"^:?-+:?$")
-
-
-def split_row(line: str) -> list[str]:
-    s = line.strip()
-    if s.startswith("|"):
-        s = s[1:]
-    if s.endswith("|") and not s.endswith("\\|"):
-        s = s[:-1]
-    cells, cur, i = [], [], 0
-    while i < len(s):
-        ch = s[i]
-        if ch == "\\" and i + 1 < len(s):
-            cur.append(s[i:i + 2])
-            i += 2
-            continue
-        if ch == "|":
-            cells.append("".join(cur))
-            cur = []
-        else:
-            cur.append(ch)
-        i += 1
-    cells.append("".join(cur))
-    return cells
-
-
-def is_delimiter_row(line: str) -> bool:
-    if "|" not in line:
-        return False
-    cells = [c.strip() for c in split_row(line)]
-    return bool(cells) and all(DELIM_CELL_RE.match(c) for c in cells)
-
-
-def ends_table(header: LineInfo, info: LineInfo) -> bool:
-    line = info.masked
-    return (not line.strip() or info.in_list != header.in_list or info.quote != header.quote
-            or bool(HEADING_RE.match(line)) or bool(THEMATIC_RE.match(line)))
-
-
-def scan_tables(file: str, infos: list[LineInfo], tally: Tally) -> None:
-    n, i = len(infos), 0
-    while i < n:
-        info = infos[i]
-        nxt = infos[i + 1] if i + 1 < n else None
-        if nxt is None or not info.masked.strip() or not is_delimiter_row(nxt.masked) \
-                or info.in_list != nxt.in_list or info.quote != nxt.quote:
-            i += 1
-            continue
-        if info.quote:
-            tally.unsupported_item(file, i + 1, "blockquote_table", "table inside a blockquote is not checked")
-            i += 2
-            continue
-        if info.in_list:
-            tally.unsupported_item(file, i + 1, "list_table", "table inside a list item is not checked")
-            i += 2
-            continue
-        header_cells, delim_cells = split_row(info.masked), split_row(nxt.masked)
-        if len(header_cells) != len(delim_cells):
-            tally.count(file, "not_a_table")
-            tally.finding(
-                file, i + 1, "defect", "header_delimiter_mismatch", "not_a_table",
-                f"header has {len(header_cells)} cells, delimiter row has {len(delim_cells)}: not a table in GFM",
-            )
-            i += 2
-            continue
-        tally.count(file, "table")
-        j = i + 2
-        while j < n and not ends_table(info, infos[j]):
-            cells = split_row(infos[j].masked)
-            if len(cells) != len(header_cells):
-                tally.finding(
-                    file, j + 1, "defect", "body_row_cell_mismatch", "table",
-                    f"row has {len(cells)} cells, header has {len(header_cells)} (tolerated by GFM, flagged as a structure defect)",
-                )
-            j += 1
-        i = j
-
-
-def scan_html_tables(file: str, infos: list[LineInfo], tally: Tally) -> None:
-    for idx, info in enumerate(infos):
-        for _ in re.finditer(r"<table\b", info.masked, re.I):
-            tally.unsupported_item(file, idx + 1, "html_table", "HTML table is not checked")
 
 
 # ----------------------------------------------------------------------- runners
@@ -1028,12 +375,7 @@ def scope_note(args: argparse.Namespace, unmatched: list[str], tally: Tally, rec
 def finish_markdown(record: dict[str, Any], tally: Tally, unit: str, files: list[str],
                     args: argparse.Namespace, noun: str, unmatched: list[str]) -> dict[str, Any]:
     apply_tally(record, tally, unit, files)
-    kind = "link_like" if noun == "links" else "table_like"
-    masked = tally.masked[kind]
-    record["check_config"]["masked_" + kind] = masked  # informational only
     notes = scope_note(args, unmatched, tally, record)
-    if masked:
-        notes.append(f"{masked} {'link-like items' if noun == 'links' else 'table delimiter rows'} sit in regions treated as code or comments (informational)")
     record["findings"] = tally.findings
     pop = record["population"]
     observed_counts = {**pop["by_category"], "total": pop["total_found"], "validated": pop["count"]}
@@ -1055,57 +397,57 @@ def finish_markdown(record: dict[str, Any], tally: Tally, unit: str, files: list
     return ce.finalize(record, status, observed)
 
 
-def scan_files(ctx: Context, files: list[str], tally: Tally, per_file: Callable[[str, BlockScan], None]) -> None:
+def scan_files(ctx: Context, files: list[str], tally: Tally, parser: Any,
+               per_file: Callable[[str, cm.ParsedDoc], None]) -> None:
     tree = ctx.tree()
     blobs = ctx.read_blobs([tree.entries[f].sha for f in files])
     for file in files:
-        doc = parse_markdown(blobs[tree.entries[file].sha])
-        if doc.scan is None:
-            tally.unsupported_item(file, 0, doc.reason, "file was not scanned")
+        doc = cm.parse_markdown(parser, blobs[tree.entries[file].sha])
+        if isinstance(doc, cm.Unreadable):
+            tally.unsupported_item(file, 0, doc.reason, "file was not parsed")
             continue
-        for line, reason, detail in doc.scan.notes:
+        for line, reason, detail in doc.notes:
             tally.unsupported_item(file, line, reason, detail)
-        tally.masked["link_like"] += doc.scan.masked_link_like
-        tally.masked["table_like"] += doc.scan.masked_table_like
-        try:
-            per_file(file, doc.scan)
-        except ScanBudgetExceeded:
-            tally.unsupported_item(file, 0, "scan_budget_exceeded", "file needs more parsing work than the budget allows")
+        per_file(file, doc)
 
 
-def run_md_links(ctx: Context, args: argparse.Namespace) -> dict[str, Any]:
-    record = ce.new_record("md-links", ctx)
+def markdown_record(name: str, ctx: Context, args: argparse.Namespace) -> tuple[dict[str, Any], list[str], list[str], set[str]]:
+    record = ce.new_record(name, ctx)
     files, unmatched = markdown_files(ctx, args.paths)
     changed = set(ctx.changed_files()) & set(files)
     record["check_config"] = {"scope": "paths" if args.paths else "all_markdown_at_head", "paths": args.paths or [],
                               "unmatched_paths": unmatched}
-    tally = Tally(LINK_CATEGORIES, LINK_VALIDATED, changed)
-    checker = LinkChecker(ctx, tally)
+    return record, files, unmatched, changed
 
-    def per_file(file: str, scan: BlockScan) -> None:
-        stats: dict[str, int] = {}
-        items = extract_links(scan.infos, stats)
-        tally.masked["link_like"] += stats.get("masked_link_like", 0)
-        for item in items:
+
+def run_md_links(ctx: Context, args: argparse.Namespace) -> dict[str, Any]:
+    record, files, unmatched, changed = markdown_record("md-links", ctx, args)
+    tally = Tally(LINK_CATEGORIES, LINK_VALIDATED, changed)
+    checker = LinkChecker(ctx, tally, args.parser)
+
+    def per_file(file: str, doc: cm.ParsedDoc) -> None:
+        for line, reason, detail in doc.link_notes:
+            tally.unsupported_item(file, line, reason, detail)
+        for item in doc.links:
             checker.check(file, item)
 
-    scan_files(ctx, files, tally, per_file)
+    scan_files(ctx, files, tally, args.parser, per_file)
     return finish_markdown(record, tally, "link", files, args, "links", unmatched)
 
 
 def run_md_tables(ctx: Context, args: argparse.Namespace) -> dict[str, Any]:
-    record = ce.new_record("md-tables", ctx)
-    files, unmatched = markdown_files(ctx, args.paths)
-    changed = set(ctx.changed_files()) & set(files)
-    record["check_config"] = {"scope": "paths" if args.paths else "all_markdown_at_head", "paths": args.paths or [],
-                              "unmatched_paths": unmatched}
+    record, files, unmatched, changed = markdown_record("md-tables", ctx, args)
     tally = Tally(TABLE_CATEGORIES, TABLE_VALIDATED, changed)
 
-    def per_file(file: str, scan: BlockScan) -> None:
-        scan_tables(file, scan.infos, tally)
-        scan_html_tables(file, scan.infos, tally)
+    def per_file(file: str, doc: cm.ParsedDoc) -> None:
+        for table in doc.tables:
+            tally.count(file, table.verdict)
+            for line, rule, detail in table.findings:
+                tally.finding(file, line, "defect", rule, table.verdict, detail)
+        for line in doc.html_tables:
+            tally.unsupported_item(file, line, "html_table", "HTML table is not checked")
 
-    scan_files(ctx, files, tally, per_file)
+    scan_files(ctx, files, tally, args.parser, per_file)
     return finish_markdown(record, tally, "table", files, args, "tables", unmatched)
 
 
@@ -1313,6 +655,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+MARKDOWN_COMMANDS = ("md-links", "md-tables")
 RUNNERS: dict[str, Callable[[Context, argparse.Namespace], dict[str, Any]]] = {
     "md-links": run_md_links,
     "md-tables": run_md_tables,
@@ -1340,7 +683,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--repository must be a label such as owner/name, not a path")
     ctx = Context(repo_dir=args.repo, repository=args.repository, base_arg=args.base, head_arg=args.head)
     try:
+        parser_version = None
+        if args.command in MARKDOWN_COMMANDS:  # diff-check never needs the parser
+            args.parser, parser_version = cm.load_parser()
         ce.open_context(ctx, need_attr_source=args.command == "diff-check")
+        if parser_version:
+            ctx.versions["markdown-it-py"] = parser_version
         record = RUNNERS[args.command](ctx, args)
     except Prerequisite as exc:
         record = ce.prerequisite_record(args.command, ctx, exc.code)

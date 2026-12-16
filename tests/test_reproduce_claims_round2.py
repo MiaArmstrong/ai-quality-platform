@@ -1,26 +1,28 @@
 """Round 2 hardening tests for tools/reproduce_claims.py (issue #14): tab indentation, tight
-numbered lists, fail-closed vs ordinary PRs, inline boundaries, parse budgets, container-bound
-comments, the informational masked counters, and a table-driven regression corpus."""
+numbered lists, fail-closed vs ordinary PRs, inline boundaries, container-bound comments, and a
+table-driven regression corpus checked against the CommonMark and GFM rules."""
 
 from __future__ import annotations
 
 import json
-import os
-import time
 import unittest
-from pathlib import Path
-from unittest import mock
 
 from tests.claims_support import ROOT, SyntheticRepo, run_check
 from tests.test_reproduce_claims import RepoTestCase, cats
 from tests.test_reproduce_claims_hardening import BROKEN, GOOD, rules, unsupported_reasons
-from tools import reproduce_claims as rc
+from tools import claims_markdown as cm
 
 CORPUS = ROOT / "tests/fixtures/md_scan_corpus.v1.json"
 
 
 class CorpusTests(unittest.TestCase):
-    """Expectations were derived offline with markdown-it-py (not a dependency)."""
+    @classmethod
+    def setUpClass(cls):
+        cls.parser, _ = cm.load_parser()
+
+    """The expectations were first generated with markdown-it-py, so they are not independent
+    of it; each case was then reviewed by hand against the CommonMark 0.31 and GFM rules (the
+    fixture's description lists what was checked). The tool must still agree with them."""
 
     def test_corpus_is_large_and_not_vacuous(self):
         corpus = json.loads(CORPUS.read_text(encoding="utf-8"))
@@ -33,12 +35,11 @@ class CorpusTests(unittest.TestCase):
     def test_links_and_tables_match_the_expectations(self):
         for case in json.loads(CORPUS.read_text(encoding="utf-8"))["cases"]:
             with self.subTest(case["name"]):
-                infos = rc.scan_blocks(rc.split_lines(case["markdown"])).infos
-                found = sorted(i.dest for i in rc.extract_links(infos) if i.dest is not None)
+                doc = cm.parse_markdown(self.parser, case["markdown"].encode("utf-8"))
+                found = sorted(i.dest for i in doc.links if i.dest is not None)
                 self.assertEqual(case["links"], found)
-                tally = rc.Tally(rc.TABLE_CATEGORIES, rc.TABLE_VALIDATED, set())
-                rc.scan_tables("x.md", infos, tally)
-                self.assertEqual(case["tables"], tally.all["table"] + tally.all["unsupported"])
+                self.assertEqual(case["tables"], len(doc.tables) + len(doc.html_tables))
+                self.assertEqual([], [i for i in doc.links if i.problem], "no case may leave unreported link-like text")
 
 
 class Round2Base(RepoTestCase):
@@ -63,35 +64,27 @@ class TabAndListTests(Round2Base):
 
     def test_tab_indented_list_table_is_recognised_as_a_list_table(self):
         code, rec = self.tables("1. item\n\t| a | b |\n\t|---|---|\n\t| x |\n\n| a | b |\n|---|---|\n| x |\n")
-        self.assertEqual(["list_table"], unsupported_reasons(rec))
-        self.assertEqual(["body_row_cell_mismatch"], rules(rec))
+        self.assertEqual([], unsupported_reasons(rec))
+        self.assertEqual(["body_row_cell_mismatch", "body_row_cell_mismatch"], rules(rec),
+                         "the list table and the root table both have a short row")
 
     def test_second_and_later_items_of_a_tight_numbered_list_are_items(self):
         self.assertBroken(GOOD + "1. a\n2. b\n\n    [broken](missing.md)\n")
         self.assertBroken(GOOD + "1. Install it\n2. ```sh\n   run\n   ```\n\n[broken](missing.md)\n\n```sh\nz\n```\n")
 
-    def test_table_indented_under_a_later_step_is_a_list_table_not_skipped(self):
+    def test_table_indented_under_a_later_step_is_a_list_table_and_is_checked(self):
         code, rec = self.tables("1. a\n2. b\n\n    | a | b |\n    |---|---|\n    | x |\n\n| a | b |\n|---|---|\n| x |\n")
-        self.assertEqual(["body_row_cell_mismatch"], rules(rec))
+        self.assertEqual(["body_row_cell_mismatch", "body_row_cell_mismatch"], rules(rec))
+        self.assertEqual([6, 10], sorted(f["line"] for f in rec["findings"]))
 
-    def test_nesting_is_capped_and_reported_without_a_blowup(self):
-        started = time.monotonic()
-        code, rec = self.links("- " * 20000 + "x\n" + GOOD)
-        self.assertLess(time.monotonic() - started, 10)
-        self.assertEqual(["list_nesting_too_deep"], unsupported_reasons(rec))
+    def test_nesting_beyond_the_parser_limit_is_reported_not_silent(self):
+        code, rec = self.links("> " * 150 + "[hidden](missing.md)\n" + GOOD)
+        self.assertEqual(["nesting_limit_reached"], unsupported_reasons(rec))
+        code, rec = self.links("- " * 150 + "x\n" + GOOD)
+        self.assertEqual(["nesting_limit_reached"], unsupported_reasons(rec))
 
-    def test_near_cap_inputs_finish_quickly_or_are_reported(self):
-        for body in ("[a](" * 70000, "<a " * 95000, "[a](x " * 45000):
-            with self.subTest(body=body[:6]):
-                started = time.monotonic()
-                code, rec = self.links(body + "\n" + GOOD)
-                self.assertLess(time.monotonic() - started, 5)
-                self.assertNotEqual(2, code)
-
-    def test_link_parse_work_beyond_the_budget_is_reported_unsupported(self):
-        code, rec = self.links("[a](" * 70000 + "\n" + GOOD)
-        self.assertEqual(["scan_budget_exceeded"], unsupported_reasons(rec))
-        self.assertEqual(3, code, "nothing in the oversized file was validated")
+    def test_moderate_nesting_is_parsed_without_a_note(self):
+        self.assertBroken("> " * 20 + "[broken](missing.md)\n" + GOOD)
 
 
 class InlineBoundaryTests(Round2Base):
@@ -150,40 +143,14 @@ class AttributeWarningTests(RepoTestCase):
         self.assertIn("a.md", rec["population"]["files"])
 
 
-class MaskedCounterTests(Round2Base):
-    def test_masked_link_like_text_is_counted_and_stated_without_changing_the_verdict(self):
-        md = (GOOD + "```\n[a](a.md) [b](b.md)\n```\n\n`[c](c.md)`\n\n<!-- [d](d.md) -->\n\n    [e](e.md)\n")
-        code, rec = self.links(md)
-        self.assertEqual(0, code)
-        self.assertEqual(5, rec["check_config"]["masked_link_like"])
-        self.assertIn("5 link-like items sit in regions treated as code or comments (informational)", rec["observed_result"])
-        self.assertEqual((0, 0), (rec["defect_count"], rec["unsupported_count"]))
-        self.assertEqual(1, cats(rec)["file_target"])
-
-    def test_no_note_when_nothing_is_masked(self):
-        code, rec = self.links(GOOD)
-        self.assertEqual(0, rec["check_config"]["masked_link_like"])
-        self.assertNotIn("informational", rec["observed_result"])
-
-    def test_masked_table_like_rows_are_counted_for_md_tables(self):
-        md = "| a | b |\n|---|---|\n| 1 | 2 |\n\n```\n| c | d |\n|---|---|\n```\n\n<!--\n| e |\n|---|\n-->\n"
-        code, rec = self.tables(md)
-        self.assertEqual(0, code)
-        self.assertEqual(2, rec["check_config"]["masked_table_like"])
-        self.assertIn("2 table delimiter rows sit in regions treated as code or comments (informational)", rec["observed_result"])
-
-    def test_scanner_mistake_would_leave_a_trace(self):
-        # an unterminated fence swallows a broken link: the unsupported note AND the masked count both say so
-        code, rec = self.links(GOOD + "```\n[hidden](missing.md)\n")
-        self.assertEqual(["unterminated_fence"], unsupported_reasons(rec))
-        self.assertEqual(1, rec["check_config"]["masked_link_like"])
-
-
 class DocsTests(unittest.TestCase):
-    def test_testing_strategy_documents_new_limits(self):
+    def test_testing_strategy_documents_the_limits(self):
         text = (ROOT / "docs/wiki-staging/Testing-Strategy.md").read_text(encoding="utf-8")
-        for needle in ("a[0][1]", "undefined-reference", "masked_link_like", "list_nesting_too_deep", "scan_budget_exceeded"):
+        for needle in ("a[0][1]", "undefined-reference", "markdown-it-py", "nesting_limit_reached",
+                       "file_too_large", "200,000", "footnote_continuation_not_scanned"):
             self.assertIn(needle, text)
+        self.assertNotIn("1 MB", text)
+        self.assertNotIn("masked_link_like", text)
 
     def test_changed_files_docstring_no_longer_claims_no_rename_detection(self):
         from tools import claims_evidence as ce

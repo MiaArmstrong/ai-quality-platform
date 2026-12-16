@@ -216,9 +216,9 @@ class MdLinksTests(RepoTestCase):
         self.assertEqual(4, cats(rec)["file_target"])
 
     def test_unsupported_syntax_is_reported_not_validated(self):
-        files = {"setext.md": "Heading\n=======\n\ntext\n", "tool.py": "x\n", "a.md": "x\n"}
+        files = {"html-anchor.md": "<a name=\"custom\"></a>\n\ntext\n", "tool.py": "x\n", "a.md": "x\n"}
         body = ("<a href=\"gone.md\">raw</a> [bad dest](not closed.md) "
-                "[line](tool.py#L10) [anchor](setext.md#heading)\n[ok](a.md)\n")
+                "[line](tool.py#L10) [anchor](html-anchor.md#custom-b)\n[ok](a.md)\n")
         code, rec = self.links(files, {"i.md": body})
         reasons = sorted(u["reason"] for u in rec["unsupported"])
         self.assertIn("html_link", reasons)
@@ -228,6 +228,13 @@ class MdLinksTests(RepoTestCase):
         self.assertEqual(len(reasons), rec["unsupported_count"])
         self.assertEqual(len(reasons), cats(rec)["unsupported"])
         self.assertNotIn("anchor_not_found", [f["rule"] for f in rec["findings"]])
+
+    def test_setext_headings_provide_anchors(self):
+        files = {"setext.md": "Heading Text\n============\n\nSub Heading\n-----------\n"}
+        code, rec = self.links(files, {"i.md": "[a](setext.md#heading-text) [b](setext.md#sub-heading) [c](setext.md#nope)\n"})
+        self.assertEqual(1, code)
+        self.assertEqual(["anchor_not_found"], [f["rule"] for f in rec["findings"]])
+        self.assertEqual(3, cats(rec)["anchor"])
 
     def test_only_unsupported_items_never_become_a_validated_population(self):
         code, rec = self.links({"a.md": "x\n"}, {"i.md": "<a href=\"x.md\">raw</a> <img src=\"y.png\">\n"})
@@ -333,13 +340,26 @@ class MdTablesTests(RepoTestCase):
         self.assertEqual(0, code)
         self.assertEqual(1, cats(rec)["table"])
 
-    def test_blockquote_list_and_html_tables_are_unsupported_not_validated(self):
+    def test_blockquote_and_list_tables_are_checked_and_html_tables_are_unsupported(self):
         md = ("> | a |\n> |---|\n> | 1 |\n\n- item\n\n  | a |\n  |---|\n  | 1 |\n\n<table><tr><td>x</td></tr></table>\n")
         code, rec = self.tables(md)
-        self.assertEqual(3, code, "unsupported tables alone are not a validated population")
-        self.assertEqual(["blockquote_table", "html_table", "list_table"], sorted(u["reason"] for u in rec["unsupported"]))
+        self.assertEqual(0, code)
+        self.assertEqual(["html_table"], sorted(u["reason"] for u in rec["unsupported"]))
+        self.assertEqual(2, rec["population"]["count"], "the quote table and the list table are real GFM tables")
+        self.assertEqual(3, cats(rec)["table"] + cats(rec)["unsupported"])
+
+    def test_html_tables_alone_are_not_a_validated_population(self):
+        code, rec = self.tables("<table><tr><td>x</td></tr></table>\n")
+        self.assertEqual(3, code)
+        self.assertEqual(["html_table"], sorted(u["reason"] for u in rec["unsupported"]))
         self.assertEqual(0, rec["population"]["count"])
-        self.assertEqual(3, cats(rec)["unsupported"])
+
+    def test_defects_in_quote_and_list_tables_are_found(self):
+        md = "> | a | b |\n> |---|---|\n> | 1 |\n\n- item\n\n  | a | b |\n  |---|---|\n  | 1 | 2 | 3 |\n"
+        code, rec = self.tables(md)
+        self.assertEqual(1, code)
+        self.assertEqual([("body_row_cell_mismatch", 3), ("body_row_cell_mismatch", 9)],
+                         [(f["rule"], f["line"]) for f in rec["findings"]])
 
     def test_defects_in_unchanged_files_are_not_in_changed_subset(self):
         repo, base, head = self.make({"old.md": "| a | b |\n|---|\n"}, {"new.md": self.GOOD})

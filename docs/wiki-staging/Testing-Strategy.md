@@ -247,8 +247,12 @@ only inside an HTML comment is not detected.
 `tools/reproduce_claims.py` re-runs, offline and read-only, the low-cost checks an
 author most often claims in a documentation PR: Markdown links (`md-links`), GFM
 table structure (`md-tables`) and `git diff --check` for the PR range (`diff-check`).
-A reviewer can run it instead of repeating the author's claim. It uses the Python
-standard library and the git binary only (fixed argument lists, no shell). The tool
+A reviewer can run it instead of repeating the author's claim. `diff-check` uses the
+Python standard library and the git binary only; `md-links` and `md-tables` also need
+`markdown-it-py` (`requirements-dev.txt`, CommonMark plus GFM tables) and exit 2 with
+`markdown_parser_missing` when it is not installed. The parser is imported from the
+interpreter's own packages, never from the repository being checked, and its version
+is recorded in `tool_versions`. Commands use fixed argument lists, no shell. The tool
 itself writes nothing and makes no network connection; git is resolved to an
 absolute path outside the repository, replacement objects, lazy fetching and network
 protocols are disabled, and partial clones are refused (exit 2, `partial_clone`).
@@ -271,22 +275,26 @@ run).
 Exit codes: 0 clean and the population is non-empty; 1 defects; 2 prerequisite or
 usage problem (stable `missing_prerequisite` code, for example `git_not_found`,
 `git_too_old`, `shallow_clone`, `partial_clone`, `unresolved_revision`,
-`no_merge_base`, `local_attributes_present`, `check_output_unparsed`); 3 empty or
+`no_merge_base`, `local_attributes_present`, `check_output_unparsed`,
+`markdown_parser_missing`); 3 empty or
 vacuous population (nothing was checked, so nothing is reported as verified).
 
 What is checked:
 
 - `md-links` covers every `*.md` file at head (or `--paths`), and reports the PR's
-  changed files as a separate subset. File targets and images must exist in the head
-  tree; `#fragment` anchors are checked against ATX headings (GitHub slug rule,
-  duplicates numbered). Undefined reference labels, empty destinations and links that
-  leave the repository are defects. A link that differs from a tree path only by
+  changed files as a separate subset. It recognises inline links, images, reference
+  links and definitions, autolinks and external-URL `<a href>` / `<img src>` tags; it
+  does not claim to check "all links". File targets and images must exist in the head
+  tree; `#fragment` anchors are checked against ATX and setext headings (GitHub slug
+  rule, duplicates numbered). Undefined reference labels, empty destinations and links
+  that leave the repository are defects. A link that differs from a tree path only by
   letter case is a warning, not a defect.
-- `md-tables` finds GFM tables (a header row plus a delimiter row). A header and
-  delimiter row with different cell counts is reported as "not a table in GFM"; body
-  rows with a different cell count than the header are flagged although GFM tolerates
-  them. Pipes inside code spans split cells unless escaped. Pipe-separated text with
-  no delimiter row is not treated as a table.
+- `md-tables` finds GFM tables as the parser sees them, including tables inside lists
+  and blockquotes. A header and delimiter row with different cell counts is reported
+  as "not a table in GFM"; body rows with a different cell count than the header are
+  flagged although GFM tolerates them. Cells are recounted from the source line, where
+  an unescaped pipe splits a cell even inside a code span (as on GitHub). Pipe-separated
+  text with no delimiter row is not treated as a table.
 - `diff-check` runs `git diff --check` on `base...head` with attributes read from the
   head tree and `core.whitespace` pinned, so untracked `.gitattributes` and local or
   global git configuration cannot hide a defect. Attributes committed in the PR do
@@ -299,19 +307,24 @@ What is checked:
 Limits: external URLs (any scheme, including `mailto:`) are counted but never
 fetched, so they are not part of the validated population, and bare URLs in text are
 not counted. Unsupported syntax is reported in the record and never counted as
-validated: raw HTML links, tables and `<pre>` blocks, setext or HTML anchors,
-fragments on non-Markdown, symlink or submodule targets, tables in blockquotes or
-list items, files over 1 MB or not UTF-8, and any code fence or HTML comment still
-open at the end of a file. Not detected: links inside other HTML blocks without a
-blank line, and mis-classification by the block scanner, which handles quotes, lists,
-fences and indented code but is not a full CommonMark parser. Prose such as `a[0][1]` is reported as an undefined-reference defect (it is
-a reference link whose label is not defined). Lists nested deeper than 100 levels
-are reported as `list_nesting_too_deep`, and a file that needs more parsing work than
-the budget allows (about 300 KB of adversarial input) as `scan_budget_exceeded`. As an
-informational trace of block-scanner mistakes, `check_config.masked_link_like` (md-links)
-and `masked_table_like` (md-tables) count link-like text and table delimiter rows that
-sit in regions treated as code or comments; they are stated in `observed_result` when
-non-zero and never change `defect_count`, `unsupported_count` or the exit status. Git still reads
+validated: raw HTML links and images with a non-external value, HTML tables, Markdown
+link syntax inside an HTML block (it is not rendered as a link), an inline link the
+parser rejected (for example a space in the destination), a reference label that
+contains markup or that is defined but not resolved by the parser, a line that looks
+like a reference definition but is still text, fragments on non-Markdown, symlink or
+submodule targets, an anchor that is missing from a file with raw HTML `id`/`name`
+anchors, code fences and HTML comments that are never closed, nesting beyond the
+parser limit (`nesting_limit_reached`), files over 200,000 bytes (`file_too_large`,
+because parse time grows with size) and files that are not UTF-8. A footnote's indented
+continuation paragraph is parsed as indented code, so its links are not read: a file
+with footnotes and an indented block containing `[` reports
+`footnote_continuation_not_scanned`. Code spans, code blocks, `<pre>` blocks and
+HTML comments are never links. Prose such as `a[0][1]` is reported as an
+undefined-reference defect (it is a reference link whose label is not defined). Not
+detected: anything the parser itself handles differently from GitHub (the tool follows
+markdown-it-py), and the exact line of a link inside a code span that wraps lines.
+Findings carry the block's start line plus the line breaks inside the paragraph, which
+is exact for ordinary text. Git still reads
 `.git/info/attributes` with the highest precedence and gives no way to turn it off, so
 a non-empty file makes `diff-check` exit 2. A record is evidence of a run only if the
 tool really ran: the digest is not a signature, and nothing in this change makes the
