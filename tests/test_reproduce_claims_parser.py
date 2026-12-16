@@ -529,11 +529,11 @@ class LongHeadingTests(ParserCase):
             with self.subTest(heading=heading):
                 self.assertEqual(slug, cm.github_slug(heading))
         code, rec = self.links("## CO\u2082 emissions\n\n[good](#co-emissions) [bad](#co\u2082-emissions)\n")
-        self.assertEqual((1, 1), (code, rec["defect_count"]))
+        self.assertEqual((1, ["#co\u2082-emissions"]), (code, [f["detail"] for f in rec["findings"]]))
 
     def test_a_heading_wrapped_over_two_lines_joins_without_a_hyphen(self):
         code, rec = self.links("Set\ntwo\n===\n\n[good](#settwo) [bad](#set-two)\n")
-        self.assertEqual((1, 1), (code, rec["defect_count"]))
+        self.assertEqual((1, ["#set-two"]), (code, [f["detail"] for f in rec["findings"]]))
 
     def test_long_headings_keep_their_full_anchor(self):
         stem = "a" * 1500
