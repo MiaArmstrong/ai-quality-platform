@@ -337,7 +337,11 @@ the exit status is unchanged. Code spans, code blocks, `<pre>` blocks and
 HTML comments are never links. Prose such as `a[0][1]` is reported as an
 undefined-reference defect (it is a reference link whose label is not defined). Not
 detected: anything the parser itself handles differently from GitHub (the tool follows
-markdown-it-py), and the exact line of a link inside a code span that wraps lines.
+markdown-it-py), a raw HTML link or image tag with unbalanced quotes or with more than
+1,500 characters outside quoted values, an undefined reference whose text nests brackets
+more than one level deep, and the exact line of a link inside a code span that wraps
+lines. `diff-check` holds git's whitespace report in memory, so its memory use grows with
+the number of whitespace errors in the PR.
 Findings carry the block's start line plus the line breaks inside the paragraph, which
 is exact for ordinary text. Git still reads
 `.git/info/attributes` with the highest precedence and gives no way to turn it off, so

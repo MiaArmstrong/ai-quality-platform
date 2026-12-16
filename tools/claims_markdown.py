@@ -53,7 +53,6 @@ from tools.claims_evidence import Prerequisite  # noqa: E402
 
 MAX_FILE_BYTES = 200_000  # larger Markdown files are reported as unsupported, not parsed
 MAX_NESTING = 100  # parser nesting limit; deeper content is dropped by the parser, so it is reported
-HEADING_TEXT_CAP = 1000  # longest heading text rendered for a slug
 MAX_LISTED_PER_FILE = 200  # unparsed-link fragments and table findings listed per file; the rest is summarised
 
 # placeholders used when the text tokens of one inline run are joined into a string
@@ -506,7 +505,7 @@ def heading_text(children: list[Any]) -> str:
             out.append(child.content)
         elif child.type in ("softbreak", "hardbreak"):
             out.append(" ")
-    return "".join(out)[:HEADING_TEXT_CAP]
+    return "".join(out)
 
 
 def github_slug(rendered: str) -> str:

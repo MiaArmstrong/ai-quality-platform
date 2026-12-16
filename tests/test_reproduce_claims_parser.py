@@ -515,5 +515,16 @@ class SizeCapAndHostileInputTests(RepoTestCase):
         self.assertEqual(["nesting_limit_reached"], unsupported_reasons(rec))
 
 
+class LongHeadingTests(ParserCase):
+    def test_long_headings_keep_their_full_anchor(self):
+        stem = "a" * 1500
+        doc = f"# {stem}x\n\n# {stem}y\n\n[one](#{stem}x) [two](#{stem}y)\n"
+        code, rec = self.links(doc)
+        self.assertEqual((0, 2, 0), (code, cats(rec)["anchor"], rec["defect_count"]))
+        # neither a shortened anchor nor an invented duplicate suffix exists
+        code, rec = self.links(doc + f"\n[cut](#{stem[:1000]}) [dup](#{stem[:1000]}-1)\n")
+        self.assertEqual((1, 2), (code, rec["defect_count"]))
+
+
 if __name__ == "__main__":
     unittest.main()
