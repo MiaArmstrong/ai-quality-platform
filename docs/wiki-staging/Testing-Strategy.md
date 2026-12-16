@@ -323,8 +323,8 @@ link syntax inside an HTML block (it is not rendered as a link), an inline link 
 parser rejected (for example a space in the destination), a reference label that
 contains markup or that is defined but not resolved by the parser, a line that looks
 like a reference definition but is still text, fragments on non-Markdown, symlink or
-submodule targets, an anchor that is missing from a file with raw HTML `id`/`name`
-anchors, code fences, HTML comments and `<pre>`/`<script>`/`<style>`/`<textarea>` blocks that
+submodule targets, an anchor that is missing from a file with raw HTML headings or
+`id`/`name` anchors, code fences, HTML comments and `<pre>`/`<script>`/`<style>`/`<textarea>` blocks that
 are never closed, nesting beyond the
 parser limit (`nesting_limit_reached`), files over 200,000 bytes (`file_too_large`, never loaded,
 because parse time grows with size) and files that are not UTF-8. A footnote's indented
@@ -340,7 +340,8 @@ detected: anything the parser itself handles differently from GitHub (the tool f
 markdown-it-py), a raw HTML link or image tag with unbalanced quotes or with more than
 1,500 characters outside quoted values, an undefined reference whose text nests brackets
 more than one level deep, and the exact line of a link inside a code span that wraps
-lines. `diff-check` holds git's whitespace report in memory, so its memory use grows with
+lines. As in git, a Setext underline of exactly seven `=` is reported as a leftover
+conflict marker. `diff-check` holds git's whitespace report in memory, so its memory use grows with
 the number of whitespace errors in the PR.
 Findings carry the block's start line plus the line breaks inside the paragraph, which
 is exact for ordinary text. Git still reads

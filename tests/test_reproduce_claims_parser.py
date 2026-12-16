@@ -516,6 +516,25 @@ class SizeCapAndHostileInputTests(RepoTestCase):
 
 
 class LongHeadingTests(ParserCase):
+    def test_raw_html_headings_make_a_missing_anchor_unsupported_not_a_defect(self):
+        code, rec = self.links('<h1 align="center">My Project</h1>\n\n[top](#my-project) [ok](README.md)\n')
+        self.assertEqual((0, 0, ["anchor_may_use_unsupported_syntax"]), (code, rec["defect_count"], unsupported_reasons(rec)))
+        code, rec = self.links("<h2>Use</h2>\n\n## Use\n\n[second](#use-1) [first](#use)\n")
+        self.assertEqual((0, 0, ["anchor_may_use_unsupported_syntax"]), (code, rec["defect_count"], unsupported_reasons(rec)))
+
+    def test_slug_characters_follow_github(self):
+        cases = {"CO\u2082 emissions": "co-emissions", "10 m\u00b2 \u00bd \u2460": "10-m--", "Caf\u00e9 \u4e2d\u6587 a_b": "caf\u00e9-\u4e2d\u6587-a_b",
+                 "Part \u2167": "part-\u2177", "\u0967 one": "\u0967-one"}
+        for heading, slug in cases.items():
+            with self.subTest(heading=heading):
+                self.assertEqual(slug, cm.github_slug(heading))
+        code, rec = self.links("## CO\u2082 emissions\n\n[good](#co-emissions) [bad](#co\u2082-emissions)\n")
+        self.assertEqual((1, 1), (code, rec["defect_count"]))
+
+    def test_a_heading_wrapped_over_two_lines_joins_without_a_hyphen(self):
+        code, rec = self.links("Set\ntwo\n===\n\n[good](#settwo) [bad](#set-two)\n")
+        self.assertEqual((1, 1), (code, rec["defect_count"]))
+
     def test_long_headings_keep_their_full_anchor(self):
         stem = "a" * 1500
         doc = f"# {stem}x\n\n# {stem}y\n\n[one](#{stem}x) [two](#{stem}y)\n"

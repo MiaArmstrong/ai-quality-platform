@@ -64,6 +64,7 @@ SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]+:")
 HTML_TAG_RE = re.compile(r"<(a|img)\b((?:\"[^\"]*\"|'[^']*'|[^>\"']){0,1500})>", re.I)
 HTML_ATTR_RE = re.compile(r"([^\s\"'<>/=]+)(?:\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+)))?")
 HTML_ANCHOR_RE = re.compile(r"<[a-zA-Z](?:\"[^\"]*\"|'[^']*'|[^>\"']){0,1500}?(?<![\w:-])(?:id|name)\s*=", re.I)
+HTML_HEADING_RE = re.compile(r"<h[1-6]\b", re.I)  # GitHub gives these an anchor too
 HTML_TABLE_RE = re.compile(r"<table\b", re.I)
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 RAW_TEXT_OPEN_RE = re.compile(r"^\s*<(pre|script|style|textarea)(?=[\s>]|$)", re.I)
@@ -369,7 +370,7 @@ class _Extractor:
     def html(self, content: str, line: int, block: bool = False) -> None:
         for m in HTML_COMMENT_RE.finditer(content):  # closed comments are not content; keep line breaks
             content = content[:m.start()] + re.sub(r"[^\n]", " ", m.group(0)) + content[m.end():]
-        if HTML_ANCHOR_RE.search(content):
+        if HTML_ANCHOR_RE.search(content) or HTML_HEADING_RE.search(content):
             self.doc.html_anchor = True
         if HTML_TABLE_RE.search(content):
             self.doc.html_tables.append(line)
@@ -497,22 +498,22 @@ def _normalize_reference(label: str) -> str:
 
 def heading_text(children: list[Any]) -> str:
     """Text of a heading as GitHub slugs it: text, escapes, entities and code. Images and raw HTML
-    contribute nothing (not even their alt text) and the result is not stripped, so
+    contribute nothing (not even their alt text), line breaks are dropped, and the result is not stripped, so
     `# ![Logo](l.png) Project` is `-project`."""
     out: list[str] = []
     for child in children:
         if child.type in ("text", "text_special", "code_inline"):
             out.append(child.content)
-        elif child.type in ("softbreak", "hardbreak"):
-            out.append(" ")
     return "".join(out)
 
 
 def github_slug(rendered: str) -> str:
+    """Keeps letters, marks, decimal digits, letter numbers, connector punctuation, joiners,
+    spaces and hyphens. Other number characters, such as a subscript two or a half, are dropped."""
     import unicodedata
     kept = "".join(
         ch for ch in rendered.lower()
-        if ch.isalnum() or ch in " -_" or unicodedata.category(ch).startswith("M")
+        if ch in " -\u200c\u200d" or unicodedata.category(ch)[0] in "LM" or unicodedata.category(ch) in ("Nd", "Nl", "Pc")
     )
     return kept.replace(" ", "-")
 

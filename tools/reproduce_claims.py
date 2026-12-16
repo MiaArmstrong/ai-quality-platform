@@ -113,7 +113,7 @@ Scope and limits (documented, not hidden):
   paragraph: exact in ordinary text, at worst the block's first line.
 - Anchors are checked against headings (ATX and setext; GitHub slug rule; headings in
   lists and quotes count; images and raw HTML in a heading add no text, so
-  `# ![Logo](l.png) Project` is `#-project`). A file with raw HTML `id=` or `name=` anchors (`data-id=` is not one) makes a missing
+  `# ![Logo](l.png) Project` is `#-project`). A file with raw HTML headings or `id=`/`name=` anchors (`data-id=` is not one) makes a missing
   anchor unsupported instead of a defect, as does a file with unsupported constructs
   above. `#top` is accepted.
 - A link that differs from a tree path only by letter case is a `case_mismatch`
