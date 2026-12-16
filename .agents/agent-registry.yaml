@@ -293,6 +293,7 @@ schemas:
   human_gate: ".agents/schemas/human-gate.v1.schema.json"
   semantic_validation_result: ".agents/schemas/semantic-validation-result.v1.schema.json"
   qa_team_report_ledger: ".agents/schemas/qa-team-report-ledger.v1.schema.json"
+  claim_check_evidence: ".agents/schemas/claim-check-evidence.v1.schema.json"
 
 telemetry:
   enabled: true

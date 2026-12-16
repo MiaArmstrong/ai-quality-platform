@@ -241,3 +241,115 @@ triage requirement. Also documented behaviour: revisions compare by prefix,
 repository names compare exactly (case-sensitive), agent ids compare after
 `strip()` and `casefold()`, duplicate JSON keys are rejected, and a ledger hidden
 only inside an HTML comment is not detected.
+
+## Claim reproduction tools
+
+`tools/reproduce_claims.py` re-runs, offline and read-only, the low-cost checks an
+author most often claims in a documentation PR: Markdown links (`md-links`), GFM
+table structure (`md-tables`) and `git diff --check` for the PR range (`diff-check`).
+A reviewer can run it instead of repeating the author's claim. `diff-check` uses the
+Python standard library and the git binary only; `md-links` and `md-tables` also need
+`markdown-it-py` (`requirements-dev.txt`, CommonMark plus GFM tables) and exit 2 with
+`markdown_parser_missing` when it is not installed. The tool never adds the
+checked repository to the import path, and the parser version is recorded in
+`tool_versions`. Python can still import from the repository when started with
+`PYTHONPATH=.` or an empty `PYTHONPATH` element, or with `-m` from inside the
+checkout, so run it as `python -I tools/reproduce_claims.py ... --repo <checkout>`
+from a trusted copy of the tool. A whole run has no time budget: each file is bounded,
+but many large hostile files can add up to minutes. Commands use fixed argument lists, no shell. The tool
+itself writes nothing and makes no network connection; git is resolved to an
+absolute path outside the repository, replacement objects, lazy fetching and network
+protocols are disabled, and partial clones are refused (exit 2, `partial_clone`).
+It reads git objects at `--head` and does not read the working tree, so a clean
+checkout cannot make a PR's whitespace look clean. It needs `--repository` (a label
+such as `owner/name`, never a path), `--base` and `--head`; git 2.40 or newer is
+required for `diff-check` (`git --attr-source`).
+
+Each run prints one evidence record (`--json`), `claim-check-evidence/v1`, shaped by
+`.agents/schemas/claim-check-evidence.v1.schema.json`. It carries the full base,
+head and merge-base SHAs, tool and git versions, the checked population (unit,
+count, files, per-category counts), the changed-file subset, the run configuration,
+findings, unsupported items, exit status and a `record_sha256` digest of its own
+canonical JSON. `observed_result` states the scope (including any `--paths`
+narrowing and globs that matched nothing), the changed-subset counts and any
+attribute override. `--claimed CATEGORY=N` compares an author's count with the
+independently counted population (it records the difference; it does not fail the
+run).
+
+Exit codes: 0 clean and the population is non-empty; 1 defects; 2 prerequisite or
+usage problem (stable `missing_prerequisite` code, for example `git_not_found`,
+`git_too_old`, `shallow_clone`, `partial_clone`, `unresolved_revision`,
+`no_merge_base`, `local_attributes_present`, `check_output_unparsed`,
+`markdown_parser_missing`); 3 empty or
+vacuous population (nothing was checked, so nothing is reported as verified).
+
+What is checked:
+
+- `md-links` covers every `*.md` file at head (or `--paths`), and reports the PR's
+  changed files as a separate subset. It recognises inline links, images, reference
+  links and definitions, autolinks and external-URL `<a href>` / `<img src>` tags
+  (attribute values may contain `>`; closed comments are removed first); it
+  does not claim to check "all links". File targets and images must exist in the head
+  tree; `#fragment` anchors are checked against ATX and setext headings (GitHub slug
+  rule, duplicates numbered; an image or tag in a heading adds no text, so
+  `# ![Logo](l.png) Project` is `#-project`). A footnote definition (`[^1]: ...`) is read
+  as ordinary text, so its links are checked. Undefined reference labels, empty destinations and links
+  that leave the repository are defects. A link that differs from a tree path only by
+  letter case is a warning, not a defect.
+- `md-tables` finds GFM tables as the parser sees them, including tables inside lists
+  and blockquotes. A header and delimiter row with different cell counts is reported
+  as "not a table in GFM"; body rows with a different cell count than the header are
+  flagged although GFM tolerates them. Cells are recounted from the source line, where
+  an unescaped pipe splits a cell even inside a code span (as on GitHub). Pipe-separated
+  text with no delimiter row is not treated as a table. Three shapes that render as
+  plain text are reported as unsupported: a delimiter row inside an HTML block
+  (`table_in_html_block`), one that starts a paragraph, for example after a blank line
+  under the header (`orphan_delimiter_row`), and a line of only pipes, dashes, colons
+  and spaces that is not a valid delimiter row (`malformed_delimiter_row`).
+- `diff-check` runs `git diff --check` on `base...head` with attributes read from the
+  head tree and `core.whitespace` pinned, so untracked `.gitattributes` and local or
+  global git configuration cannot hide a defect. Attributes committed in the PR do
+  apply, so a PR can switch off its own check (`-whitespace`, `conflict-marker-size`,
+  `-diff`, macros); every such override is listed in the record as a warning together
+  with whether the PR changed the attributes file. The population is the added text
+  lines (renames are detected, so a pure rename adds none); an empty, deletion-only,
+  binary-only or submodule/symlink-only diff is an empty population.
+
+Limits: external URLs (any scheme of two or more characters, including `mailto:`; `C:/x` is a path) are counted but never
+fetched, so they are not part of the validated population, and bare URLs in text are
+not counted. Unsupported syntax is reported in the record and never counted as
+validated: raw HTML links and images with a non-external value, HTML tables, Markdown
+link syntax inside an HTML block (it is not rendered as a link), an inline link the
+parser rejected (for example a space in the destination), a reference label that
+contains markup or that is defined but not resolved by the parser, a line that looks
+like a reference definition but is still text, fragments on non-Markdown, symlink or
+submodule targets, an anchor that is missing from a file with raw HTML headings or
+`id`/`name` anchors, code fences, HTML comments and `<pre>`/`<script>`/`<style>`/`<textarea>` blocks that
+are never closed, nesting beyond the
+parser limit (`nesting_limit_reached`), files over 200,000 bytes (`file_too_large`, never loaded,
+because parse time grows with size) and files that are not UTF-8. A footnote's indented
+continuation paragraph is parsed as indented code, so its links are not read: a file
+with footnotes and an indented block containing `[` or `|` reports
+`footnote_continuation_not_scanned` (once per file, from md-links and md-tables).
+Listings are capped at 200 items per file and kind; a cap shortens the listing only:
+`defect_count` stays exact, one `findings_truncated` warning summarises the rest, and
+the exit status is unchanged. Code spans, code blocks, `<pre>` blocks and
+HTML comments are never links. Prose such as `a[0][1]` is reported as an
+undefined-reference defect (it is a reference link whose label is not defined). Not
+detected: anything the parser itself handles differently from GitHub (the tool follows
+markdown-it-py), a raw HTML link or image tag with unbalanced quotes or with more than
+1,500 characters outside quoted values, an undefined reference whose text nests brackets
+more than one level deep, and the exact line of a link inside a code span that wraps
+lines. As in git, a Setext underline of exactly seven `=` is reported as a leftover
+conflict marker. `diff-check` holds git's whitespace report in memory, so its memory use grows with
+the number of whitespace errors in the PR.
+Findings carry the block's start line plus the line breaks inside the paragraph, which
+is exact for ordinary text. Git still reads
+`.git/info/attributes` with the highest precedence and gives no way to turn it off, so
+a non-empty file makes `diff-check` exit 2. A record is evidence of a run only if the
+tool really ran: the digest is not a signature, and nothing in this change makes the
+orchestration runtime execute these tools. Tests build synthetic git repositories in
+temporary directories (fixed synthetic authors and dates, isolated git configuration),
+assert record contents and populations, and fail when git is missing. The ledger
+fields, report checker rules and role/skill changes that use these records are a
+follow-up change (issue #14).
