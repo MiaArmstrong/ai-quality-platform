@@ -134,12 +134,14 @@ Scope and limits (documented, not hidden):
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
 import json
 import posixpath
 import re
 import sys
 from collections import Counter
+from collections.abc import Iterator
 from typing import Any, Callable
 from urllib.parse import unquote
 
@@ -158,6 +160,7 @@ SCHEME_RE = cm.SCHEME_RE
 LINE_ANCHOR_RE = re.compile(r"^L\d+(?:C\d+)?(?:-L\d+(?:C\d+)?)?$")
 LINK_VALIDATED = ("file_target", "anchor", "image", "case_mismatch", "undefined_reference")
 LINK_CATEGORIES = (*LINK_VALIDATED, "external_not_fetched", "unsupported")
+BLOB_BATCH = 50  # Markdown files read at once; with the per-file cap this bounds memory
 TABLE_VALIDATED = ("table", "not_a_table")
 TABLE_CATEGORIES = (*TABLE_VALIDATED, "unsupported")
 DIFF_CATEGORIES = ("added_line", "file", "unsupported")
@@ -274,8 +277,7 @@ class LinkChecker:
 
     def doc_anchors(self, path: str) -> tuple[list[str], bool]:
         if path not in self._docs:
-            sha = self.tree.entries[path].sha
-            doc = cm.parse_markdown(self.parser, self.ctx.read_blobs([sha])[sha])
+            doc = next(doc for _, doc in parse_files(self.ctx, [path], self.parser))
             if isinstance(doc, cm.Unreadable):
                 self._docs[path] = ([], True)
             else:
@@ -429,12 +431,42 @@ def finish_markdown(record: dict[str, Any], tally: Tally, unit: str, files: list
     return ce.finalize(record, status, observed, hidden_defects=tally.hidden_defects)
 
 
+def parse_files(ctx: Context, files: list[str], parser: Any) -> Iterator[tuple[str, cm.ParsedDoc | cm.Unreadable]]:
+    """Parsed files in order. Sizes come from the tree, so an oversized file is never read,
+    and at most BLOB_BATCH files of at most MAX_FILE_BYTES are in memory at once."""
+    entries = ctx.tree().entries
+    for start in range(0, len(files), BLOB_BATCH):
+        batch = files[start:start + BLOB_BATCH]
+        blobs = ctx.read_blobs([entries[f].sha for f in batch if entries[f].size <= cm.MAX_FILE_BYTES])
+        for file in batch:
+            blob = blobs.get(entries[file].sha)
+            yield file, cm.Unreadable("file_too_large") if blob is None else cm.parse_markdown(parser, blob)
+
+
+def contains(ctx: Context, sha: str, needle: bytes) -> bool:
+    """Whether a blob of any size contains `needle`, without holding the blob in memory."""
+    tail = b""
+    with contextlib.closing(ctx.stream_blob(sha)) as chunks:
+        for chunk in chunks:
+            if needle in tail + chunk:
+                return True
+            tail = (tail + chunk)[-(len(needle) - 1):]
+    return False
+
+
+def blob_prefix(ctx: Context, sha: str, size: int) -> bytes:
+    prefix = b""
+    with contextlib.closing(ctx.stream_blob(sha)) as chunks:
+        for chunk in chunks:
+            prefix += chunk
+            if len(prefix) >= size:
+                break
+    return prefix[:size]
+
+
 def scan_files(ctx: Context, files: list[str], tally: Tally, parser: Any,
                per_file: Callable[[str, cm.ParsedDoc], None]) -> None:
-    tree = ctx.tree()
-    blobs = ctx.read_blobs([tree.entries[f].sha for f in files])
-    for file in files:
-        doc = cm.parse_markdown(parser, blobs[tree.entries[file].sha])
+    for file, doc in parse_files(ctx, files, parser):
         if isinstance(doc, cm.Unreadable):
             tally.unsupported_item(file, 0, doc.reason, "file was not parsed")
             continue
@@ -601,8 +633,7 @@ def run_diff_check(ctx: Context, args: argparse.Namespace) -> dict[str, Any]:
             continue
         if adds is None:
             entry = tree.entries.get(path)
-            blob = ctx.read_blobs([entry.sha])[entry.sha] if entry else b"\0"
-            if b"\0" in blob[:8000]:
+            if entry is None or b"\0" in blob_prefix(ctx, entry.sha, 8000):
                 tally.unsupported_item(path, 0, "binary_file", "binary file cannot be whitespace-checked")
             else:
                 unchecked_text.append(path)
@@ -625,8 +656,7 @@ def run_diff_check(ctx: Context, args: argparse.Namespace) -> dict[str, Any]:
                 overrides.append({"file": path, "attribute": attr, "value": value})
     attrs_changed = any(e["path"].rsplit("/", 1)[-1] == ".gitattributes" for e in raw_entries)
     gitattributes = [p for p in tree.entries if p == ".gitattributes" or p.endswith("/.gitattributes")]
-    blobs = ctx.read_blobs([tree.entries[p].sha for p in gitattributes])
-    attr_files = sorted(p for p in gitattributes if b"whitespace" in blobs[tree.entries[p].sha])
+    attr_files = sorted(p for p in gitattributes if contains(ctx, tree.entries[p].sha, b"whitespace"))
     record["check_config"] = {
         "core_whitespace": ce.PINNED_WHITESPACE,
         "attributes_source": "head_tree",

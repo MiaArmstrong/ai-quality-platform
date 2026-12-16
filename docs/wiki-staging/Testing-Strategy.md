@@ -326,7 +326,7 @@ like a reference definition but is still text, fragments on non-Markdown, symlin
 submodule targets, an anchor that is missing from a file with raw HTML `id`/`name`
 anchors, code fences, HTML comments and `<pre>`/`<script>`/`<style>`/`<textarea>` blocks that
 are never closed, nesting beyond the
-parser limit (`nesting_limit_reached`), files over 200,000 bytes (`file_too_large`,
+parser limit (`nesting_limit_reached`), files over 200,000 bytes (`file_too_large`, never loaded,
 because parse time grows with size) and files that are not UTF-8. A footnote's indented
 continuation paragraph is parsed as indented code, so its links are not read: a file
 with footnotes and an indented block containing `[` or `|` reports

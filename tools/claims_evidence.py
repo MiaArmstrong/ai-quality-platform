@@ -33,6 +33,7 @@ import os
 import platform
 import re
 import subprocess
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -55,6 +56,7 @@ PATH_LIKE_SEGMENTS = frozenset({
     "volumes", "windows", "root", "bin", "dev", "proc", "sys", "srv", "appdata",
 })
 GIT_TIMEOUT_SECONDS = 120
+STREAM_CHUNK_BYTES = 65_536
 SYMLINK_MODE, SUBMODULE_MODE = "120000", "160000"
 
 
@@ -172,6 +174,7 @@ class TreeEntry:
     mode: str
     kind: str  # blob | commit (submodule)
     sha: str
+    size: int = 0  # bytes, known before any content is read
 
 
 @dataclass
@@ -220,19 +223,23 @@ class Context:
     def tree(self) -> Tree:
         if self._tree is None:
             assert self.git is not None and self.head is not None
-            out = self.git.run(["ls-tree", "-r", "-z", "--full-tree", self.head]).stdout
+            out = self.git.run(["ls-tree", "-r", "-l", "-z", "--full-tree", self.head]).stdout
             entries: dict[str, TreeEntry] = {}
             for raw in out.split(b"\0"):
                 if not raw:
                     continue
                 meta, _, path = raw.partition(b"\t")
-                mode, kind, sha = meta.decode("ascii", "replace").split(" ")
-                entries[path.decode("utf-8", "replace")] = TreeEntry(mode, kind, sha)
+                mode, kind, sha, size = meta.decode("ascii", "replace").split()
+                entries[path.decode("utf-8", "replace")] = TreeEntry(mode, kind, sha, int(size) if size.isdigit() else 0)
             self._tree = Tree.from_entries(entries)
         return self._tree
 
     def read_blobs(self, shas: list[str]) -> dict[str, bytes]:
-        """Blob contents by object id via one `git cat-file --batch` call."""
+        """Blob contents by object id via one `git cat-file --batch` call.
+
+        Everything asked for is held in memory: callers check `TreeEntry.size` first and
+        ask in bounded batches, or use `stream_blob`.
+        """
         assert self.git is not None
         unique = list(dict.fromkeys(shas))
         if not unique:
@@ -257,6 +264,30 @@ class Context:
             blobs[sha] = out[end + 1:end + 1 + size]
             pos = end + 1 + size + 1
         return blobs
+
+    def stream_blob(self, sha: str) -> Iterator[bytes]:
+        """One blob in chunks, for content of any size. Stopping early ends the git process."""
+        assert self.git is not None
+        argv = [git_executable(self.repo_dir), "-C", self.repo_dir, *self.git.extra_global, *Git.GLOBAL_ARGS, "cat-file", "blob", sha]
+        try:
+            proc = subprocess.Popen(  # noqa: S603
+                argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=self.git.env, shell=False,
+            )
+        except OSError as exc:
+            raise Prerequisite("git_command_failed") from exc
+        assert proc.stdout is not None
+        try:
+            while chunk := proc.stdout.read(STREAM_CHUNK_BYTES):
+                yield chunk
+            if proc.wait(timeout=GIT_TIMEOUT_SECONDS) != 0:
+                raise Prerequisite("git_command_failed")
+        except subprocess.TimeoutExpired as exc:
+            raise Prerequisite("git_command_failed") from exc
+        finally:
+            proc.stdout.close()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
 
     def changed_files(self) -> list[str]:
         """Added/copied/modified/renamed paths in base...head (renames detected, new name reported)."""
