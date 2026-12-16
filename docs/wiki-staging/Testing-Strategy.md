@@ -304,7 +304,14 @@ fragments on non-Markdown, symlink or submodule targets, tables in blockquotes o
 list items, files over 1 MB or not UTF-8, and any code fence or HTML comment still
 open at the end of a file. Not detected: links inside other HTML blocks without a
 blank line, and mis-classification by the block scanner, which handles quotes, lists,
-fences and indented code but is not a full CommonMark parser. Git still reads
+fences and indented code but is not a full CommonMark parser. Prose such as `a[0][1]` is reported as an undefined-reference defect (it is
+a reference link whose label is not defined). Lists nested deeper than 100 levels
+are reported as `list_nesting_too_deep`, and a file that needs more parsing work than
+the budget allows (about 300 KB of adversarial input) as `scan_budget_exceeded`. As an
+informational trace of block-scanner mistakes, `check_config.masked_link_like` (md-links)
+and `masked_table_like` (md-tables) count link-like text and table delimiter rows that
+sit in regions treated as code or comments; they are stated in `observed_result` when
+non-zero and never change `defect_count`, `unsupported_count` or the exit status. Git still reads
 `.git/info/attributes` with the highest precedence and gives no way to turn it off, so
 a non-empty file makes `diff-check` exit 2. A record is evidence of a run only if the
 tool really ran: the digest is not a signature, and nothing in this change makes the

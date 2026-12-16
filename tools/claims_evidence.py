@@ -256,7 +256,7 @@ class Context:
         return blobs
 
     def changed_files(self) -> list[str]:
-        """Added/copied/modified/renamed paths in base...head, without rename detection."""
+        """Added/copied/modified/renamed paths in base...head (renames detected, new name reported)."""
         assert self.git is not None
         out = self.git.run([
             "diff", "--name-only", "-z", "--diff-filter=ACMR", "-M", "--no-relative", "--no-ext-diff",

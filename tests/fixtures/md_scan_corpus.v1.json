@@ -1,0 +1,397 @@
+{
+ "schema_version": "md-scan-corpus/v1",
+ "description": "Synthetic Markdown snippets. `links` are the link and image destinations a CommonMark+GFM parser (markdown-it-py, used offline to derive the expectations, not a dependency) finds; `tables` is the number of GFM tables it finds. A table inside a list or blockquote counts toward `tables` and is reported by the tool as unsupported.",
+ "cases": [
+  {
+   "name": "plain inline link",
+   "markdown": "[a](a.md)\n",
+   "links": [
+    "a.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "image and link",
+   "markdown": "![i](p.png) and [b](b.md)\n",
+   "links": [
+    "b.md",
+    "p.png"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "autolink and external",
+   "markdown": "<https://example.com> [x](https://example.org/p)\n",
+   "links": [
+    "https://example.com",
+    "https://example.org/p"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "reference link",
+   "markdown": "[a][r]\n\n[r]: a.md\n",
+   "links": [
+    "a.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "collapsed reference",
+   "markdown": "[r][]\n\n[r]: a.md\n",
+   "links": [
+    "a.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "shortcut reference",
+   "markdown": "see [r]\n\n[r]: a.md\n",
+   "links": [
+    "a.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "link with title",
+   "markdown": "[a](a.md \"Title\") [b](b.md 'T')\n",
+   "links": [
+    "a.md",
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "angle destination",
+   "markdown": "[a](<a.md>) [b](<dir/b.md> \"t\")\n",
+   "links": [
+    "a.md",
+    "dir/b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "balanced parens",
+   "markdown": "[a](p(1).md)\n",
+   "links": [
+    "p(1).md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "link in fence ignored",
+   "markdown": "```\n[a](a.md)\n```\n[b](b.md)\n",
+   "links": [
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "link in tilde fence ignored",
+   "markdown": "~~~md\n[a](a.md)\n~~~\n[b](b.md)\n",
+   "links": [
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "link in code span ignored",
+   "markdown": "`[a](a.md)` and [b](b.md)\n",
+   "links": [
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "double backtick span",
+   "markdown": "``[a](`a.md)`` [b](b.md)\n",
+   "links": [
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "link in indented code ignored",
+   "markdown": "para\n\n    [a](a.md)\n\n[b](b.md)\n",
+   "links": [
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "link in html comment ignored",
+   "markdown": "<!-- [a](a.md) -->\n[b](b.md)\n",
+   "links": [
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "multiline html comment",
+   "markdown": "<!--\n[a](a.md)\n-->\n[b](b.md)\n",
+   "links": [
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "link in list item",
+   "markdown": "- [a](a.md)\n- [b](b.md)\n",
+   "links": [
+    "a.md",
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "list fence ignored",
+   "markdown": "- ```sh\n  [a](a.md)\n  ```\n- [b](b.md)\n",
+   "links": [
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "ordered tight list with fence",
+   "markdown": "1. one\n2. ```sh\n   [a](a.md)\n   ```\n\n[b](b.md)\n",
+   "links": [
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "list continuation paragraph",
+   "markdown": "- item\n\n  [a](a.md)\n",
+   "links": [
+    "a.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "indented code in list item",
+   "markdown": "- item\n\n      [a](a.md)\n\n[b](b.md)\n",
+   "links": [
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "tab indented list content",
+   "markdown": "- item\n\n\t[a](a.md)\n",
+   "links": [
+    "a.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "tab indented ordered",
+   "markdown": "1. item\n\t[a](a.md)\n",
+   "links": [
+    "a.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "blockquote link",
+   "markdown": "> [a](a.md)\n",
+   "links": [
+    "a.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "blockquote fence ignored",
+   "markdown": "> ```\n> [a](a.md)\n> ```\n\n[b](b.md)\n",
+   "links": [
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "unclosed quote fence ends with quote",
+   "markdown": "> ```\n> [a](a.md)\n\n[b](b.md)\n",
+   "links": [
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "stray backtick in list",
+   "markdown": "- press ` key [a](a.md)\n- and ` key\n",
+   "links": [
+    "a.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "stray backtick across heading",
+   "markdown": "# a ` b\n[a](a.md) `\n",
+   "links": [
+    "a.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "escaped comment opener",
+   "markdown": "\\<!-- not a comment [a](a.md)\n\n[b](b.md)\n",
+   "links": [
+    "a.md",
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "comment opener in code span",
+   "markdown": "use `<!--` here [a](a.md)\n\n[b](b.md)\n",
+   "links": [
+    "a.md",
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "escaped bracket",
+   "markdown": "\\[a](a.md) [b](b.md)\n",
+   "links": [
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "nested image link",
+   "markdown": "[![i](p.png)](a.md)\n",
+   "links": [
+    "a.md",
+    "p.png"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "link text with brackets",
+   "markdown": "[a [b] c](a.md)\n",
+   "links": [
+    "a.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "split reference definition",
+   "markdown": "[a][r]\n\n[r]:\na.md\n",
+   "links": [
+    "a.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "definition in list item",
+   "markdown": "- see [a][r]\n\n  [r]: a.md\n",
+   "links": [
+    "a.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "pre block ignored by scanner",
+   "markdown": "<pre>\n[a](a.md)\n</pre>\n\n[b](b.md)\n",
+   "links": [
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "heading with link",
+   "markdown": "# Title [a](a.md)\n",
+   "links": [
+    "a.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "two links one line",
+   "markdown": "[a](a.md) and [b](b.md)\n",
+   "links": [
+    "a.md",
+    "b.md"
+   ],
+   "tables": 0
+  },
+  {
+   "name": "table basic",
+   "markdown": "| a | b |\n|---|---|\n| 1 | 2 |\n",
+   "links": [],
+   "tables": 1
+  },
+  {
+   "name": "table without outer pipes",
+   "markdown": "a | b\n--- | ---\n1 | 2\n",
+   "links": [],
+   "tables": 1
+  },
+  {
+   "name": "table with alignment",
+   "markdown": "| a | b |\n|:--|--:|\n| 1 | 2 |\n",
+   "links": [],
+   "tables": 1
+  },
+  {
+   "name": "two tables",
+   "markdown": "| a |\n|---|\n| 1 |\n\ntext\n\n| b |\n|---|\n| 2 |\n",
+   "links": [],
+   "tables": 2
+  },
+  {
+   "name": "table in fence ignored",
+   "markdown": "```\n| a | b |\n|---|---|\n```\n",
+   "links": [],
+   "tables": 0
+  },
+  {
+   "name": "table in list is unsupported",
+   "markdown": "- item\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n",
+   "links": [],
+   "tables": 1
+  },
+  {
+   "name": "table on list item line",
+   "markdown": "- | a | b |\n  |---|---|\n  | 1 | 2 |\n",
+   "links": [],
+   "tables": 1
+  },
+  {
+   "name": "table in blockquote",
+   "markdown": "> | a | b |\n> |---|---|\n> | 1 | 2 |\n",
+   "links": [],
+   "tables": 1
+  },
+  {
+   "name": "table after list fence",
+   "markdown": "- ```\n  x\n  ```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n",
+   "links": [],
+   "tables": 1
+  },
+  {
+   "name": "table with escaped pipe",
+   "markdown": "| a | b |\n|---|---|\n| x \\| y | z |\n",
+   "links": [],
+   "tables": 1
+  },
+  {
+   "name": "table then paragraph",
+   "markdown": "| a |\n|---|\n| 1 |\n\npipes | in | prose\n",
+   "links": [],
+   "tables": 1
+  },
+  {
+   "name": "pipes without delimiter",
+   "markdown": "a | b | c\nd | e | f\n",
+   "links": [],
+   "tables": 0
+  },
+  {
+   "name": "table header after paragraph",
+   "markdown": "text\n| a | b |\n|---|---|\n| 1 | 2 |\n",
+   "links": [],
+   "tables": 1
+  }
+ ]
+}

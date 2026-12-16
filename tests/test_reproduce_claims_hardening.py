@@ -163,7 +163,10 @@ class GitExecutableTests(RepoTestCase):
         previous = os.getcwd()
         os.chdir(repo.path)
         self.addCleanup(os.chdir, previous)
-        code, rec = run_check(repo, "md-links", base, head)
+        # Windows skips the current directory when this variable is set; the test must not depend on that
+        with mock.patch.dict(os.environ):
+            os.environ.pop("NoDefaultCurrentDirectoryInExePath", None)
+            code, rec = run_check(repo, "md-links", base, head)
         self.assertIsNone(rec["missing_prerequisite"], rec["observed_result"])
         self.assertIn(code, (0, 3))
 
