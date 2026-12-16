@@ -241,3 +241,61 @@ triage requirement. Also documented behaviour: revisions compare by prefix,
 repository names compare exactly (case-sensitive), agent ids compare after
 `strip()` and `casefold()`, duplicate JSON keys are rejected, and a ledger hidden
 only inside an HTML comment is not detected.
+
+## Claim reproduction tools
+
+`tools/reproduce_claims.py` re-runs, offline and read-only, the low-cost checks an
+author most often claims in a documentation PR: Markdown links (`md-links`), GFM
+table structure (`md-tables`) and `git diff --check` for the PR range (`diff-check`).
+A reviewer can run it instead of repeating the author's claim. It uses the Python
+standard library and the git binary only (fixed argument lists, no shell, no
+writes, no network) and reads git objects at `--head`, never the working tree, so a
+clean checkout cannot make a PR's whitespace look clean. It needs `--repository`
+(a label such as `owner/name`, never a path), `--base` and `--head`; git 2.40 or
+newer is required for `diff-check` (`git --attr-source`).
+
+Each run prints one evidence record (`--json`), `claim-check-evidence/v1`, shaped by
+`.agents/schemas/claim-check-evidence.v1.schema.json`. It carries the full base,
+head and merge-base SHAs, tool and git versions, the checked population (unit,
+count, files, per-category counts), findings, unsupported items, exit status and a
+`record_sha256` digest of its own canonical JSON. `--claimed CATEGORY=N` compares
+an author's count with the independently counted population (it records the
+difference; it does not fail the run).
+
+Exit codes: 0 clean and the population is non-empty; 1 defects; 2 prerequisite or
+usage problem (stable `missing_prerequisite` code, for example `git_not_found`,
+`git_too_old`, `shallow_clone`, `unresolved_revision`, `no_merge_base`,
+`local_attributes_present`); 3 empty or vacuous population (nothing was checked, so
+nothing is reported as verified).
+
+What is checked:
+
+- `md-links` covers every `*.md` file at head (or `--paths`), and reports the PR's
+  changed files as a separate subset. File targets and images must exist in the head
+  tree; `#fragment` anchors are checked against ATX headings (GitHub slug rule,
+  duplicates numbered). Undefined reference labels, empty destinations and links that
+  leave the repository are defects. A link that differs from a tree path only by
+  letter case is a warning, not a defect.
+- `md-tables` finds GFM tables (a header row plus a delimiter row). A header and
+  delimiter row with different cell counts is reported as "not a table in GFM"; body
+  rows with a different cell count than the header are flagged although GFM tolerates
+  them. Pipes inside code spans split cells unless escaped. Pipe-separated text with
+  no delimiter row is not treated as a table.
+- `diff-check` runs `git diff --check` on `base...head` with attributes read from the
+  head tree and `core.whitespace` pinned, so untracked `.gitattributes`, local or
+  global git configuration cannot hide a defect. The population is the added text
+  lines; an empty, deletion-only or binary-only diff is an empty population.
+
+Limits: external URLs (any scheme, including `mailto:`) are counted but never
+fetched, so they are not part of the validated population. Unsupported syntax is
+reported in the record and never counted as validated: raw HTML links and tables,
+setext or HTML anchors, fragments on non-Markdown, symlink or submodule targets,
+tables in blockquotes or list items. Indented-code detection is a heuristic. Git
+still reads `.git/info/attributes` with the highest precedence and gives no way to
+turn it off, so a non-empty file makes `diff-check` exit 2 rather than risk a hidden
+defect. A record is evidence of a run only if the tool really ran: the digest is not a
+signature, and nothing in this change makes the orchestration runtime execute these
+tools. Tests build synthetic git repositories in temporary directories (fixed synthetic
+authors and dates, isolated git configuration), assert record contents and
+populations, and fail when git is missing. The ledger fields, report checker rules
+and role/skill changes that use these records are a follow-up change (issue #14).

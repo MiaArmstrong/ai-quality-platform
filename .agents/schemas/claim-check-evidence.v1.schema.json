@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "claim-check-evidence/v1",
+  "title": "Claim-check evidence record",
+  "description": "Raw evidence record printed by tools/reproduce_claims.py (subcommands md-links, md-tables, diff-check) for one run against pinned git revisions (issue #14). This schema checks SHAPE and required-when rules only. A record is evidence of a run only if the tool really ran; nothing in the record can prove that, and record_sha256 is a digest of the record's own canonical JSON (sorted keys, separators ',' and ':', UTF-8, ensure_ascii false, record_sha256 excluded), not a signature. A clean record means the checked population had no defects; it does not mean the pull request is correct. Records never contain local paths, raw git stderr or tracebacks. Exit status: 0 clean and population non-empty; 1 defects; 2 prerequisite or usage problem (missing_prerequisite holds a stable code); 3 empty or vacuous population. FIELD MAPPING frozen for the stage-ledger `evidence` object added in a later change (the ledger schema is not changed here): tool -> evidence.tool; tool_versions -> evidence.tool_versions; exit_status -> evidence.exit_status; observed_result -> evidence.observed_result; ran_in -> evidence.ran_in (repository, base_revision, head_revision; merge_base is extra); population -> evidence.population (unit, count, files; by_category, total_found and changed_files are extra); defect_count -> evidence.defect_count; unsupported_count -> evidence.unsupported_count; record_sha256 -> evidence.record_sha256; the whole record is the artifact referenced by evidence.record_ref; claimed_comparison is compared with the ledger claim's claimed_population.",
+  "type": "object",
+  "required": [
+    "schema_version", "check", "tool", "tool_versions", "ran_in", "check_config", "population",
+    "changed_subset", "claimed_comparison", "findings", "unsupported", "defect_count",
+    "warning_count", "unsupported_count", "exit_status", "observed_result",
+    "missing_prerequisite", "record_sha256"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": "claim-check-evidence/v1"},
+    "check": {"enum": ["md-links", "md-tables", "diff-check"]},
+    "tool": {"type": "string", "minLength": 1},
+    "tool_versions": {
+      "type": "object",
+      "required": ["reproduce_claims", "python"],
+      "additionalProperties": {"type": "string"}
+    },
+    "ran_in": {
+      "type": "object",
+      "required": ["repository", "base_revision", "head_revision", "merge_base"],
+      "additionalProperties": false,
+      "properties": {
+        "repository": {"type": "string", "minLength": 1, "description": "Label supplied with --repository; never derived from a local path."},
+        "base_revision": {"$ref": "#/$defs/full_sha_or_null"},
+        "head_revision": {"$ref": "#/$defs/full_sha_or_null"},
+        "merge_base": {"$ref": "#/$defs/full_sha_or_null"}
+      }
+    },
+    "check_config": {"type": "object"},
+    "population": {
+      "oneOf": [{"type": "null"}, {"$ref": "#/$defs/population"}],
+      "description": "What was actually checked. count is the VALIDATED population; unsupported items and external URLs (not fetched) are in total_found and by_category but not in count."
+    },
+    "changed_subset": {
+      "oneOf": [{"type": "null"}, {"$ref": "#/$defs/changed_subset"}],
+      "description": "The part of the population that lies in files changed by base...head, reported separately from the whole-repository population (md-links, md-tables)."
+    },
+    "claimed_comparison": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["category", "claimed", "observed", "match"],
+        "additionalProperties": false,
+        "properties": {
+          "category": {"type": "string", "minLength": 1},
+          "claimed": {"type": "integer", "minimum": 0},
+          "observed": {"type": ["integer", "null"], "minimum": 0},
+          "match": {"type": "boolean"}
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["rule", "severity", "file", "line", "category", "detail", "changed_file"],
+        "additionalProperties": false,
+        "properties": {
+          "rule": {"type": "string", "minLength": 1},
+          "severity": {"enum": ["defect", "warning"]},
+          "file": {"type": "string"},
+          "line": {"type": "integer", "minimum": 0},
+          "category": {"type": "string"},
+          "detail": {"type": "string"},
+          "changed_file": {"type": "boolean"}
+        }
+      }
+    },
+    "unsupported": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["reason", "file", "line", "detail", "changed_file"],
+        "additionalProperties": false,
+        "properties": {
+          "reason": {"type": "string", "minLength": 1},
+          "file": {"type": "string"},
+          "line": {"type": "integer", "minimum": 0},
+          "detail": {"type": "string"},
+          "changed_file": {"type": "boolean"}
+        }
+      }
+    },
+    "defect_count": {"type": "integer", "minimum": 0},
+    "warning_count": {"type": "integer", "minimum": 0},
+    "unsupported_count": {"type": "integer", "minimum": 0},
+    "exit_status": {"enum": [0, 1, 2, 3]},
+    "observed_result": {"type": "string", "minLength": 1},
+    "missing_prerequisite": {
+      "oneOf": [
+        {"type": "null"},
+        {"enum": ["git_not_found", "git_too_old", "not_a_git_repository", "shallow_clone", "unresolved_revision", "no_merge_base", "git_command_failed", "local_attributes_present", "internal_error"]}
+      ]
+    },
+    "record_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"exit_status": {"const": 2}}, "required": ["exit_status"]},
+      "then": {"properties": {"missing_prerequisite": {"type": "string"}}}
+    },
+    {
+      "if": {"properties": {"exit_status": {"enum": [0, 1, 3]}}, "required": ["exit_status"]},
+      "then": {
+        "properties": {
+          "population": {"type": "object"},
+          "ran_in": {
+            "properties": {
+              "base_revision": {"type": "string"},
+              "head_revision": {"type": "string"},
+              "merge_base": {"type": "string"}
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "full_sha_or_null": {
+      "oneOf": [{"type": "null"}, {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"}]
+    },
+    "category_counts": {
+      "type": "object",
+      "additionalProperties": {"type": "integer", "minimum": 0}
+    },
+    "population": {
+      "type": "object",
+      "required": ["unit", "count", "total_found", "by_category", "files", "changed_files"],
+      "additionalProperties": false,
+      "properties": {
+        "unit": {"type": "string", "minLength": 1},
+        "count": {"type": "integer", "minimum": 0},
+        "total_found": {"type": "integer", "minimum": 0},
+        "by_category": {"$ref": "#/$defs/category_counts"},
+        "files": {"type": "array", "items": {"type": "string"}},
+        "changed_files": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "changed_subset": {
+      "type": "object",
+      "required": ["count", "total_found", "by_category", "defect_count", "warning_count", "unsupported_count", "files"],
+      "additionalProperties": false,
+      "properties": {
+        "count": {"type": "integer", "minimum": 0},
+        "total_found": {"type": "integer", "minimum": 0},
+        "by_category": {"$ref": "#/$defs/category_counts"},
+        "defect_count": {"type": "integer", "minimum": 0},
+        "warning_count": {"type": "integer", "minimum": 0},
+        "unsupported_count": {"type": "integer", "minimum": 0},
+        "files": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  }
+}
