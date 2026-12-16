@@ -583,29 +583,36 @@ def parse_check_attr(raw: bytes) -> dict[str, dict[str, str]]:
     return out
 
 
+WHITESPACE_ERROR = "(?:trailing whitespace|space before tab in indent|indent with spaces|tab in indent)"
+CHECK_MESSAGE_RE = re.compile(
+    rf"(?s)(?P<path>.+):(?P<line>\d+): (?:(?P<echoed>{WHITESPACE_ERROR}(?:, {WHITESPACE_ERROR})*)\."
+    r"|(?P<plain>leftover conflict marker|new blank line at EOF)\.?)")
+
+
 def parse_check_output(raw: bytes, known: set[str], ignored: set[str] = frozenset()) -> tuple[list[tuple[str, int, str]], int, int]:
-    """Whitespace findings from `git diff --check`. Splits on newline only (a content line may
-    hold U+2028 or similar) and accepts a message line only for a path that is in the PR's
-    population. Returns (findings, message-like lines that could not be attributed, hits on ignored paths)."""
+    """Whitespace findings from `git diff --check`, read in sequence.
+
+    A whitespace message is always followed by one line that echoes the offending content
+    behind a "+"; the other two messages stand alone. The echoed line is consumed as content
+    and never read as a message, so repository content cannot forge a finding, even for a
+    file whose name starts with "+". Lines end at a newline only (content may hold U+2028).
+    Returns (findings, lines that do not fit this sequence or name no known path, hits on
+    ignored paths)."""
     findings: list[tuple[str, int, str]] = []
     unparsed = ignored_hits = 0
-    for line in raw.split(b"\n"):
-        s = line.decode("utf-8", "replace").rstrip("\r")
-        hit = None
-        skip = False
-        for m in re.finditer(r":(\d+): ", s):
-            if s[:m.start()] in known:
-                hit = (s[:m.start()], int(m.group(1)), s[m.end():].rstrip(".").strip())
-                break
-            if s[:m.start()] in ignored:
-                skip = True
-                break
-        if skip:
-            ignored_hits += 1
+    lines = iter(raw.removesuffix(b"\n").split(b"\n") if raw else [])
+    for line in lines:
+        m = CHECK_MESSAGE_RE.fullmatch(line.decode("utf-8", "replace"))
+        if m is None:
+            unparsed += 1
             continue
-        if hit:
-            findings.append(hit)
-        elif not s.startswith("+") and re.match(r"^.+:\d+: ", s):
+        if m["echoed"] and not next(lines, b"").startswith(b"+"):
+            unparsed += 1
+        if m["path"] in known:
+            findings.append((m["path"], int(m["line"]), m["echoed"] or m["plain"]))
+        elif m["path"] in ignored:
+            ignored_hits += 1
+        else:
             unparsed += 1
     return findings, unparsed, ignored_hits
 

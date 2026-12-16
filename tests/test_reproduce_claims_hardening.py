@@ -19,6 +19,7 @@ from tests.claims_support import LABEL, SyntheticRepo, pr_repo, run_check, run_t
 from tests.test_reproduce_claims import RepoTestCase, cats
 from tools import claims_evidence as ce
 from tools import claims_markdown as cm
+from tools import reproduce_claims as rc
 
 GOOD = "[ok](README.md)\n\n"
 BROKEN = "\n[broken](missing.md)\n"
@@ -78,6 +79,32 @@ class CheckOutputTests(RepoTestCase):
 
         with mock.patch.object(ce.Git, "run", fake):
             return run_check(repo, "diff-check", base, head)
+
+    def test_echoed_content_cannot_forge_a_finding_for_a_plus_named_file(self):
+        repo, base, head = self.make({"README.md": "ok\n"}, {
+            "+page.md": "clean\n", "other.txt": "page.md:99: trailing whitespace. \n"})
+        code, rec = run_check(repo, "diff-check", base, head)
+        self.assertEqual((1, 1), (code, rec["defect_count"]))
+        self.assertEqual([("other.txt", 1)], [(f["file"], f["line"]) for f in rec["findings"] if f["severity"] == "defect"])
+
+    def test_every_message_shape_git_prints_is_read_in_sequence(self):
+        repo, base, head = self.make({"README.md": "ok\n"}, {
+            "+a.txt": "x \n", "conflict.txt": "<<<<<<< x \nq \n=======\nz\n>>>>>>> b\n", "crlf.txt": "one\r\n",
+            "eof.txt": "x\n\n\n", "mixed.txt": "  \tm \n \t\n", "no-newline.txt": "end "})
+        code, rec = run_check(repo, "diff-check", base, head)
+        found = sorted((f["file"], f["line"], f["detail"]) for f in rec["findings"] if f["severity"] == "defect")
+        trailing, marker, blank = "trailing whitespace", "leftover conflict marker", "new blank line at EOF"
+        self.assertEqual(sorted([
+            ("+a.txt", 1, trailing), ("conflict.txt", 1, marker), ("conflict.txt", 1, trailing), ("conflict.txt", 2, trailing),
+            ("conflict.txt", 3, marker), ("conflict.txt", 5, marker), ("crlf.txt", 1, trailing), ("eof.txt", 2, blank),
+            ("mixed.txt", 1, f"{trailing}, space before tab in indent"), ("mixed.txt", 2, trailing), ("mixed.txt", 2, blank),
+            ("no-newline.txt", 1, trailing)]), found)
+        self.assertEqual(1, code)
+
+    def test_a_message_without_its_echoed_line_is_unparsed(self):
+        self.assertEqual(([("a", 1, "trailing whitespace")], 1, 0), rc.parse_check_output(b"a:1: trailing whitespace.\n", {"a"}))
+        self.assertEqual(([], 1, 0), rc.parse_check_output(b"+stray content\n", {"a"}))
+        self.assertEqual(([], 0, 0), rc.parse_check_output(b"", {"a"}))
 
     def test_check_rc2_with_nothing_parsed_fails_closed(self):
         repo, base, head = self.make({"README.md": "x\n"}, {"b.md": "bad   \n"})
