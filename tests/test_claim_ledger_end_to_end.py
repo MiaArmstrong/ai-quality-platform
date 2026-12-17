@@ -108,6 +108,14 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(["claim-gap-not-listed"], self.check(team_ledger(base, head, [claim])).rule_ids)
         self.assertEqual([], self.check(team_ledger(base, head, [claim], decisions=["C1: the executor did not run the link check"])).rule_ids)
 
+    def test_a_completion_claim_without_claim_extraction_is_rejected(self):
+        """AC1: intake must account for author claims; skipping extraction cannot be silent."""
+        repo, base, head = self.repo()
+        _, _, claim = self.links_claim(repo, base, head)
+        ledger = team_ledger(base, head, [claim])
+        ledger.pop("claims_extraction"); ledger.pop("validation_claims")
+        self.assertEqual(["claim-extraction-missing"], self.check(ledger).rule_ids)
+
     # ---- AC6: stale head, blocked --------------------------------------------------------
 
     def test_stale_head_evidence_is_rejected_and_kept_only_as_unknown(self):
