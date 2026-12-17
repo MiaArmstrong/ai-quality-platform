@@ -485,6 +485,15 @@ class RoundTwo(unittest.TestCase):
         self.assertEqual(["claim-failure-relabelled"], ids(lambda d: self.to_gap(d, exit_status=1, defect_count=0)))  # exit 1 only
         self.assertEqual(["claim-failure-relabelled"], ids(lambda d: self.to_gap(d, exit_status=0, defect_count=3)))  # defects only
 
+    def test_one_defect_or_a_missing_head_is_still_a_failure(self):
+        self.assertEqual(["claim-failure-relabelled"], ids(lambda d: self.to_gap(d, exit_status=0, defect_count=1)))
+        for disp in ("EXCLUDED", "UNKNOWN", "BLOCKED"):
+            with self.subTest(disp):
+                def no_head(d, disp=disp):
+                    self.to_gap(d, disp, exit_status=1, defect_count=3)
+                    claim(d)["evidence"]["ran_in"]["head_revision"] = None
+                self.assertEqual(["claim-failure-relabelled"], ids(no_head))
+
     def test_rq1_a_clean_run_or_an_old_head_run_is_not_a_failure(self):
         self.assertEqual([], ids(lambda d: self.to_gap(d, "UNKNOWN")))
         def old(d):

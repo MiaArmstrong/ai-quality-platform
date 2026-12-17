@@ -636,7 +636,8 @@ def rule_claim_failure_relabelled(ledger):
     """Independent evidence at the target head that shows defects (any tool) is a FAILED claim, never EXCLUDED, UNKNOWN or BLOCKED.
 
     Defects means defect_count of 1 or more, or exit status 1 from tools/reproduce_claims.py. The repository label is
-    deliberately not part of the condition, so changing it cannot hide a failure (claim-evidence-repo-mismatch rejects it)."""
+    deliberately not part of the condition, so changing it cannot hide a failure (claim-evidence-repo-mismatch rejects it).
+    A missing (null) head counts as current: only a run at a different, named head is an earlier run."""
     target = ledger.get("target") or {}
     out = []
     for c in _independent_claims(ledger):
@@ -644,7 +645,8 @@ def rule_claim_failure_relabelled(ledger):
         if c["disposition"] in CLAIM_BACKING:
             continue
         shows_defects = (ev.get("defect_count") or 0) > 0 or (_subcommand(c) is not None and ev.get("exit_status") == 1)
-        current = not _differs(ev["ran_in"].get("head_revision"), target.get("head_revision"))
+        head = ev["ran_in"].get("head_revision")
+        current = head is None or not _differs(head, target.get("head_revision"))
         if current and shows_defects:
             out.append(Finding("claim-failure-relabelled", f"claim {c['id']} is {c['disposition']} but an independent run at the target head recorded defects (exit status {ev.get('exit_status')}, {ev.get('defect_count')} defect(s)); that is a FAILED claim"))
     return out
