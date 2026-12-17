@@ -208,6 +208,20 @@ class B6OtherToolsAndDodges(unittest.TestCase):
             claim(d)["evidence"].pop("exit_status")
         self.assertEqual(["claim-reproduced-exit-nonzero"], ids(no_status))
 
+    def test_a_declared_limit_rules_out_plain_supported(self):
+        # Codex: a limit listed only in reproduction.limits (not derivable from evidence) still needs a qualified verdict
+        def declared(d):
+            self.other_tool(d, 0, "REPRODUCED")
+            c = claim(d)
+            c["evidence"].pop("check_config", None)
+            c["reproduction"]["limits"] = ["narrowed_scope"]
+            c["verifier_assessment"]["verdict"] = "SUPPORTED"
+        self.assertEqual(["claim-limits-plain-supported"], ids(declared))
+        def qualified(d):
+            declared(d)
+            claim(d)["verifier_assessment"]["verdict"] = "SUPPORTED_WITH_CONCERNS"
+        self.assertEqual([], ids(qualified))
+
     def test_other_tool_exit_2_and_3_have_no_special_meaning(self):
         self.assertEqual([], ids(lambda d: self.other_tool(d, 3, "FAILED")))  # exit 3 is a plain failure for another tool, not UNKNOWN-only
 

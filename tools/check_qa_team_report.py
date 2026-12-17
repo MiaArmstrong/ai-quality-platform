@@ -790,10 +790,15 @@ def rule_claim_limits_undisclosed(ledger):
 
 
 def rule_claim_limits_plain_supported(ledger):
-    return [
-        Finding("claim-limits-plain-supported", f"claim {c['id']} evidence implies the limit(s) {_expected_limits(c)} but the verdict is a plain SUPPORTED (use SUPPORTED_WITH_CONCERNS)")
-        for c in _backing_independent(ledger) if _expected_limits(c) and (c.get("verifier_assessment") or {}).get("verdict") == "SUPPORTED"
-    ]
+    out = []
+    for c in _backing_independent(ledger):
+        if (c.get("verifier_assessment") or {}).get("verdict") != "SUPPORTED":
+            continue
+        # a limit counts whether the evidence implies it or the reproduction declares it
+        limits = sorted(set(_expected_limits(c)) | set((c.get("reproduction") or {}).get("limits") or []))
+        if limits:
+            out.append(Finding("claim-limits-plain-supported", f"claim {c['id']} has the limit(s) {limits} but the verdict is a plain SUPPORTED (use SUPPORTED_WITH_CONCERNS)"))
+    return out
 
 
 def rule_claim_author_script_executed(ledger):
