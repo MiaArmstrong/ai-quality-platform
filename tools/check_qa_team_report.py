@@ -61,7 +61,8 @@ Claim ledger (issue #14, optional `validation_claims` and `claims_extraction`):
 - Under a completion claim every BLOCKED, UNKNOWN or EXCLUDED claim id must appear as a whole
   token in outstanding_human_decisions (C1 does not match C10; ids may contain letters,
   digits, underscore and hyphen), a FAILED claim needs triage RAN, and a REPRODUCED claim
-  cannot carry a REFUTED or INSUFFICIENT_EVIDENCE verdict. A team_qa completion claim needs
+  cannot carry a REFUTED or INSUFFICIENT_EVIDENCE verdict, and a FAILED claim with such a verdict must
+  be listed in outstanding_human_decisions (claim-failed-refuted-not-listed). A team_qa completion claim needs
   claims_extraction (status extracted or none_found). A REPRODUCED or FAILED independent claim
   counts as a target-executed check for the completion-without-checks warning.
 - Evidence records go in the artifact named by evidence.record_ref or in a `text` fence. A
@@ -73,7 +74,11 @@ Not mechanically checkable (documented, not implemented):
 - Whether the evidence record is real: record_ref, record_sha256 and every evidence number are
   agent-written. The checker does not open the referenced artifact, does not re-run the tool
   and does not know that the tool ran at all. Contradictory free text, look-alike agent ids and a
-  run of our tool recorded under another tool name with a manual method are not detected. Invented evidence that is internally consistent
+  run of our tool recorded under another tool name are not detected: such a run skips the record-field
+  and scope-kind checks (another tool's evidence is not matched against the claim's scope kind), but any
+  defect it shows still makes the claim FAILED (claim-failure-relabelled) and a manual method never
+  carries a plain SUPPORTED. command_provenance is self-declared: the checker cannot tell a repo_tool
+  from a script the PR added. Invented evidence that is internally consistent
   passes. (Re-reading saved evidence files is deferred to a follow-up.)
 - Whether running the tools was authorised: authorization for running them is prose-only until
   issue #7 adds action adapters.
@@ -417,7 +422,7 @@ CLAIM_GAPS = ("BLOCKED", "UNKNOWN", "EXCLUDED")
 CLAIM_BACKING = ("REPRODUCED", "FAILED")
 # Registered tool and the claim scope kind each subcommand can back. `other` never matches.
 REPRO_SCOPE = {"md-links": "markdown_links", "md-tables": "markdown_tables", "diff-check": "whitespace_diff"}
-_REPRO_TOOL = re.compile(r"^tools/reproduce_claims\.py (md-links|md-tables|diff-check)$")
+_REPRO_TOOL = re.compile(r"tools/reproduce_claims\.py (md-links|md-tables|diff-check)")
 REPRO_REQUIRED = ("tool_versions", "exit_status", "defect_count", "unsupported_count", "record_sha256", "check_config")
 
 
@@ -451,7 +456,7 @@ def _is_team(ledger):
 
 def _subcommand(claim):
     """The reproduce_claims.py subcommand named by the evidence tool, or None (exact match only)."""
-    m = _REPRO_TOOL.match(_evidence(claim).get("tool") or "")
+    m = _REPRO_TOOL.fullmatch(_evidence(claim).get("tool") or "")
     return m.group(1) if m else None
 
 
@@ -533,8 +538,8 @@ def rule_claim_evidence_agent_mismatch(ledger):
 def rule_claim_evidence_repo_mismatch(ledger):
     target = (ledger.get("target") or {}).get("repository")
     return [
-        Finding("claim-evidence-repo-mismatch", f"claim {c['id']} evidence ran in repository {_evidence(c)['ran_in']['repository']!r}, not the target {target!r}")
-        for c in _backing_independent(ledger) if _evidence(c)["ran_in"]["repository"] != target
+        Finding("claim-evidence-repo-mismatch", f"claim {c['id']} ({c['disposition']}) evidence ran in repository {_evidence(c)['ran_in']['repository']!r}, not the target {target!r}")
+        for c in _independent_claims(ledger) if _evidence(c)["ran_in"]["repository"] != target
     ]
 
 
@@ -628,16 +633,19 @@ def rule_claim_failed_without_triage(ledger):
 
 
 def rule_claim_failure_relabelled(ledger):
-    """A real failure of our tool at the current head is FAILED; it cannot be shown as EXCLUDED, UNKNOWN or BLOCKED."""
+    """Independent evidence at the target head that shows defects (any tool) is a FAILED claim, never EXCLUDED, UNKNOWN or BLOCKED.
+
+    Defects means defect_count of 1 or more, or exit status 1 from tools/reproduce_claims.py. The repository label is
+    deliberately not part of the condition, so changing it cannot hide a failure (claim-evidence-repo-mismatch rejects it)."""
     target = ledger.get("target") or {}
     out = []
     for c in _independent_claims(ledger):
         ev = _evidence(c)
-        ran_in = ev["ran_in"]
-        if _subcommand(c) is None or c["disposition"] in CLAIM_BACKING:
+        if c["disposition"] in CLAIM_BACKING:
             continue
-        current = ran_in["repository"] == target.get("repository") and not _differs(ran_in.get("head_revision"), target.get("head_revision"))
-        if current and (ev.get("exit_status") == 1 or (ev.get("defect_count") or 0) > 0):
+        shows_defects = (ev.get("defect_count") or 0) > 0 or (_subcommand(c) is not None and ev.get("exit_status") == 1)
+        current = not _differs(ev["ran_in"].get("head_revision"), target.get("head_revision"))
+        if current and shows_defects:
             out.append(Finding("claim-failure-relabelled", f"claim {c['id']} is {c['disposition']} but an independent run at the target head recorded defects (exit status {ev.get('exit_status')}, {ev.get('defect_count')} defect(s)); that is a FAILED claim"))
     return out
 
@@ -677,9 +685,9 @@ def rule_claim_evidence_tool_unrecognized(ledger):
         if repro.get("method") in ("exact_author_command", "bounded_equivalent") and not tool:
             why = "the method runs a command but the evidence names no tool"
         elif repro.get("command_provenance") == "known_tool":
-            why = f"known_tool provenance needs the exact tool string 'tools/reproduce_claims.py md-links|md-tables|diff-check', not {tool!r}"
+            why = f"known_tool provenance needs the exact tool string, copied verbatim from record.tool ('tools/reproduce_claims.py md-links', 'md-tables' or 'diff-check'), not {tool!r}"
         elif re.search(r"reproduce[ _-]?claims", f"{tool} {repro.get('procedure') or ''}", re.IGNORECASE):
-            why = f"the tool or procedure mentions reproduce_claims but the tool string {tool!r} is not exactly a registered command"
+            why = f"the tool or procedure mentions reproduce_claims but the tool string {tool!r} is not exactly record.tool (copy record.tool verbatim)"
         if why:
             out.append(Finding("claim-evidence-tool-unrecognized", f"claim {c['id']}: {why}"))
     return out
@@ -861,6 +869,19 @@ def rule_claim_reproduced_refuted_completion(ledger):
     ]
 
 
+def rule_claim_failed_refuted_not_listed(ledger):
+    """A FAILED claim the verifier REFUTED or found INSUFFICIENT is unsettled: under completion its id must be in outstanding_human_decisions."""
+    if not _completion(ledger):
+        return []
+    decisions = ledger.get("outstanding_human_decisions") or []
+    return [
+        Finding("claim-failed-refuted-not-listed", f"completion claimed but FAILED claim {c['id']} has verifier verdict {c['verifier_assessment']['verdict']} and its id is not listed as a whole token in outstanding_human_decisions")
+        for c in _claims(ledger)
+        if c["disposition"] == "FAILED" and (c.get("verifier_assessment") or {}).get("verdict") in ("REFUTED", "INSUFFICIENT_EVIDENCE")
+        and not _lists_claim(decisions, c["id"])
+    ]
+
+
 def _lists_claim(decisions, claim_id):
     pattern = re.compile(r"(?<![A-Za-z0-9_-])" + re.escape(claim_id) + r"(?![A-Za-z0-9_-])", re.IGNORECASE)
     return any(pattern.search(d) for d in decisions)
@@ -927,6 +948,7 @@ LEDGER_RULES: tuple[Rule, ...] = (
     rule_claim_verifier_revision_mismatch,
     rule_claim_reproduced_refuted_completion,
     rule_claim_gap_not_listed,
+    rule_claim_failed_refuted_not_listed,
 )
 
 _PROSE_COMPLETION = re.compile(r"^[\s>*_`#-]*completion[ _]claimed[\s*_`]*:[\s*_`]*(yes|no|true|false)\b", re.IGNORECASE)

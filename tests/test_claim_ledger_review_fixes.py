@@ -458,3 +458,128 @@ class R6SurvivingMutations(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RoundTwo(unittest.TestCase):
+    """Verifier round 2 (RQ1 to RQ4): relabelling by any tool, repository dodge, survivors, FAILED with a refuted verdict."""
+
+    @staticmethod
+    def to_gap(d, disp="EXCLUDED", **evidence):
+        gap(d, disp, keep_evidence=True)
+        claim(d)["evidence"].update(evidence)
+
+    def test_rq1_defects_from_any_tool_cannot_be_relabelled(self):
+        for tool, extra in (("link-checker", {}), ("git diff --check", {}), ("rc diff-check", {})):
+            with self.subTest(tool):
+                found = ids(lambda d: self.to_gap(d, tool=tool, exit_status=1, defect_count=4))
+                self.assertIn("claim-failure-relabelled", found)  # known_tool provenance under another name is also rejected
+                self.assertEqual({"claim-failure-relabelled", "claim-evidence-tool-unrecognized"}, set(found))
+        def manual(d):
+            self.to_gap(d, "UNKNOWN", defect_count=2)
+            claim(d)["reproduction"] = {"method": "manual_inspection", "procedure": "read the lines", "limits": ["manual_inspection"]}
+            for k in ("tool", "tool_versions", "exit_status", "unsupported_count", "record_sha256", "check_config", "changed_subset"):
+                claim(d)["evidence"].pop(k, None)
+        self.assertEqual(["claim-failure-relabelled"], ids(manual))
+
+    def test_rq1_our_tool_exit_1_without_a_defect_count_and_defects_at_exit_0_are_both_failures(self):
+        self.assertEqual(["claim-failure-relabelled"], ids(lambda d: self.to_gap(d, exit_status=1, defect_count=0)))  # exit 1 only
+        self.assertEqual(["claim-failure-relabelled"], ids(lambda d: self.to_gap(d, exit_status=0, defect_count=3)))  # defects only
+
+    def test_rq1_a_clean_run_or_an_old_head_run_is_not_a_failure(self):
+        self.assertEqual([], ids(lambda d: self.to_gap(d, "UNKNOWN")))
+        def old(d):
+            self.to_gap(d, "UNKNOWN", defect_count=3, exit_status=1)
+            claim(d)["evidence"]["ran_in"]["head_revision"] = "3" * 40
+        self.assertEqual(["claim-evidence-stale-head"], ids(old))
+
+    def test_rq2_changing_the_repository_cannot_hide_a_failure_and_is_itself_rejected(self):
+        for disp in ("EXCLUDED", "UNKNOWN"):
+            with self.subTest(disp):
+                found = set(ids(lambda d: self.to_gap(d, disp, exit_status=1, defect_count=4, ran_in={**claim(d)["evidence"]["ran_in"], "repository": "example-org/elsewhere"})))
+                self.assertEqual({"claim-failure-relabelled", "claim-evidence-repo-mismatch"}, found)
+        self.assertEqual(["claim-evidence-repo-mismatch"], ids(lambda d: self.to_gap(d, "UNKNOWN", ran_in={**claim(d)["evidence"]["ran_in"], "repository": "example-org/elsewhere"})))
+
+    def test_rq3_seen_but_unsupported_items_are_not_also_not_validated(self):
+        def fn(d):  # the verifier's real diff-check case: validated 1, seen 2, one of them unsupported
+            e = claim(d)["evidence"]
+            e["population"].update(count=1, total_found=2)
+            e["population"]["by_category"].update(added_line=1, unsupported=1)
+            e["unsupported_count"] = 1
+            claim(d).pop("claimed_population")
+            claim(d)["reproduction"]["limits"] = ["unsupported_items"]
+            claim(d)["verifier_assessment"]["verdict"] = "SUPPORTED_WITH_CONCERNS"
+        self.assertEqual([], ids(fn))
+
+    def test_rq3_a_count_claimed_on_unsupported_items_is_not_validated(self):
+        def fn(d):
+            e = claim(d)["evidence"]
+            e["unsupported_count"] = 2
+            e["population"]["by_category"]["unsupported"] = 2
+            claim(d)["claimed_population"] = {"category": "unsupported", "unit": "item", "count": 2}
+            claim(d)["reproduction"]["limits"] = ["unsupported_items"]
+            claim(d)["verifier_assessment"]["verdict"] = "SUPPORTED_WITH_CONCERNS"
+        self.assertEqual(["claim-limits-undisclosed"], ids(fn))  # items_not_validated is missing
+
+    def test_rq3_by_category_unsupported_counts_without_an_unsupported_count(self):
+        def fn(d):
+            e = claim(d)["evidence"]
+            e.update(tool="other-checker", exit_status=0)
+            for k in ("unsupported_count", "tool_versions", "defect_count", "record_sha256", "check_config", "changed_subset"):
+                e.pop(k, None)
+            e["population"]["by_category"]["unsupported"] = 2
+            claim(d)["reproduction"] = {"method": "exact_author_command", "command_provenance": "repo_tool", "procedure": "other-checker"}
+            claim(d)["verifier_assessment"]["verdict"] = "SUPPORTED_WITH_CONCERNS"
+            claim(d).pop("claimed_population")
+        self.assertEqual(["claim-limits-undisclosed"], ids(fn))
+
+    def test_rq3_failed_from_another_tool_needs_an_exit_status(self):
+        def fn(d):
+            failed(d)
+            e = claim(d)["evidence"]
+            e["tool"] = "other-checker"
+            for k in ("exit_status", "tool_versions", "defect_count", "unsupported_count", "record_sha256", "check_config", "changed_subset"):
+                e.pop(k, None)
+            claim(d)["reproduction"] = {"method": "exact_author_command", "command_provenance": "repo_tool", "procedure": "other-checker"}
+            claim(d).pop("claimed_population")
+        self.assertEqual(["claim-failed-evidence-inconsistent"], ids(fn))
+
+    def test_rq3_reproduced_from_another_tool_with_exit_5_is_rejected(self):
+        def fn(d):
+            e = claim(d)["evidence"]
+            e.update(tool="other-checker", exit_status=5)
+            for k in ("tool_versions", "defect_count", "unsupported_count", "record_sha256", "check_config", "changed_subset"):
+                e.pop(k, None)
+            claim(d)["reproduction"] = {"method": "exact_author_command", "command_provenance": "repo_tool", "procedure": "other-checker"}
+            claim(d).pop("claimed_population")
+        self.assertEqual(["claim-reproduced-exit-nonzero"], ids(fn))
+
+    def test_rq3_exit_4_is_not_a_status_of_our_tool(self):
+        self.assertIn("claim-evidence-record-incomplete", ids(lambda d: claim(d)["evidence"].update(exit_status=4)))
+
+    def test_rq3_a_manual_method_with_a_full_tool_record_is_tool_evidence(self):
+        """The recognized tool wins over the declared method: no manual_inspection limit is required or implied."""
+        self.assertEqual([], ids(lambda d: claim(d).update(reproduction={"method": "manual_inspection", "procedure": "read the record"})))
+
+    def test_rq3_a_single_digit_in_the_claim_text_warns(self):
+        d = base()
+        claim(d)["text"] = "3 tables are fine"
+        claim(d).pop("claimed_population")
+        self.assertEqual(["claim-count-not-recorded"], checker.check_ledger(d).warning_ids)
+
+    def test_rq4_a_refuted_failed_claim_must_be_listed_under_completion(self):
+        for verdict in ("REFUTED", "INSUFFICIENT_EVIDENCE"):
+            with self.subTest(verdict):
+                def fn(d):
+                    failed(d)
+                    claim(d)["verifier_assessment"]["verdict"] = verdict
+                self.assertEqual(["claim-failed-refuted-not-listed"], ids(fn))
+                def listed(d):
+                    fn(d)
+                    d["outstanding_human_decisions"] = ["C1: verifier disputes the failure"]
+                self.assertEqual([], ids(listed))
+                self.assertEqual([], ids(fn, completion=False))
+
+    def test_small_the_tool_name_must_match_in_full(self):
+        for name in ("tools/reproduce_claims.py diff-check\n", "tools/reproduce_claims.py diff-check --paths x"):
+            with self.subTest(repr(name)):
+                self.assertIn("claim-evidence-tool-unrecognized", ids(lambda d: claim(d)["evidence"].update(tool=name)))

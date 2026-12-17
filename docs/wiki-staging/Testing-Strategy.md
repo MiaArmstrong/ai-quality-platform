@@ -257,7 +257,7 @@ rule, so each fires after the schema passes:
 | --- | --- |
 | Independence | `claim-reproduced-author-only`, `claim-evidence-nontarget-kind` (mock or provider-only), `claim-author-script-executed`, `claim-reproduced-not-attempted` |
 | Binding | `claim-evidence-agent-mismatch`, `claim-evidence-repo-mismatch`, `claim-evidence-base-mismatch`, `claim-evidence-stale-head` (any disposition: an old-head run belongs in `stale_evidence` under UNKNOWN), `claim-stale-evidence-not-unknown`, `claim-evidence-wrong-check` (scope kind must match the subcommand) |
-| Result | `claim-reproduced-exit-nonzero`, `claim-reproduced-empty-population`, `claim-reproduced-has-defects`, `claim-failed-evidence-inconsistent`, `claim-failed-without-triage`, `claim-failure-relabelled` (a failure of our tool at the current head must be FAILED), `claim-exit-disposition-mismatch` |
+| Result | `claim-reproduced-exit-nonzero`, `claim-reproduced-empty-population`, `claim-reproduced-has-defects`, `claim-failed-evidence-inconsistent`, `claim-failed-without-triage`, `claim-failure-relabelled` (independent evidence at the current head with defects, from any tool, must be FAILED), `claim-failed-refuted-not-listed` (under completion a FAILED claim the verifier REFUTED must be listed), `claim-exit-disposition-mismatch` |
 | Evidence shape | `claim-evidence-record-incomplete` and `claim-evidence-tool-unrecognized` (evidence naming `tools/reproduce_claims.py` with one of its three subcommands exactly must carry every mapped field; a missing, misspelled or reworded tool name cannot skip them), `claim-unsupported-count-contradiction` |
 | Counts and limits | `claim-count-mismatch` (compared per category, including a category the run did not observe; a `count_note` downgrades it to the warning `claim-count-differs-noted`), `claim-equivalent-scope-undisclosed`, `claim-limits-undisclosed`, `claim-limits-plain-supported` |
 | Extraction | `claim-extraction-missing` (a `team_qa` completion claim needs `extracted` or `none_found`), `claim-extraction-inconsistent`, `claim-id-duplicate` |
@@ -273,7 +273,7 @@ REPRODUCED or FAILED claim with independent evidence counts as a target check fo
 `record_ref` or a `text` fence; a second `json` fence is rejected as
 `ledger-block-multiple`.
 
-What the checker cannot detect: contradictory free text (claim text, observed result, notes and differences are not read), look-alike agent ids (compared after `strip()` and `casefold()` only), a run of our tool recorded under another tool name with a manual method, a claim intake omitted (`none_found` cannot be told
+`command_provenance` is self-declared (the checker cannot tell a `repo_tool` from a script the PR added), and another tool's evidence is not matched against the claim's scope kind. What the checker cannot detect: contradictory free text (claim text, observed result, notes and differences are not read), look-alike agent ids (compared after `strip()` and `casefold()` only), a run of our tool recorded under another tool name (it skips the record-field and scope-kind checks, but defects it shows still make the claim FAILED), a claim intake omitted (`none_found` cannot be told
 from a missed claim), and whether an evidence record is real. It does not open
 `record_ref`, recompute `record_sha256` or know the tool ran, so internally consistent
 invented evidence passes (re-reading saved evidence is a deferred follow-up). The

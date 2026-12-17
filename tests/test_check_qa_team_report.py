@@ -44,7 +44,7 @@ ALL_RULE_IDS = {
     "claim-evidence-stale-head", "claim-stale-evidence-not-unknown", "claim-reproduced-exit-nonzero",
     "claim-reproduced-empty-population", "claim-reproduced-has-defects",
     "claim-failed-evidence-inconsistent", "claim-failed-without-triage",
-    "claim-exit-disposition-mismatch", "claim-count-mismatch", "claim-reproduced-not-attempted", "claim-failure-relabelled",
+    "claim-exit-disposition-mismatch", "claim-count-mismatch", "claim-reproduced-not-attempted", "claim-failure-relabelled", "claim-failed-refuted-not-listed",
     "claim-evidence-wrong-check", "claim-evidence-tool-unrecognized", "claim-evidence-record-incomplete",
     "claim-unsupported-count-contradiction",
     "claim-equivalent-scope-undisclosed", "claim-limits-undisclosed", "claim-limits-plain-supported",
