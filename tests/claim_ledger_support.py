@@ -57,7 +57,7 @@ def evidence_from_record(record: dict[str, Any], executed_by: str = EXECUTOR, re
 
 def claim_from_record(claim_id: str, record: dict[str, Any], disposition: str, *, kind: str, claimed: dict[str, Any] | None = None,
                       differences: str = "bounded equivalent of the author's check; see the evidence record for scope",
-                      verdict: str | None = "SUPPORTED", **overrides: Any) -> dict[str, Any]:
+                      verdict: str | None = "SUPPORTED", limits: list[str] | None = None, **overrides: Any) -> dict[str, Any]:
     claim: dict[str, Any] = {
         "id": claim_id,
         "text": f"author claims the {record['check']} check passes",
@@ -72,6 +72,8 @@ def claim_from_record(claim_id: str, record: dict[str, Any], disposition: str, *
         "disposition": disposition,
         "evidence": evidence_from_record(record),
     }
+    if limits:
+        claim["reproduction"]["limits"] = limits
     if claimed:
         claim["claimed_population"] = claimed
     if verdict:

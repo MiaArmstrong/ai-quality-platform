@@ -1,0 +1,148 @@
+# claim-other-tool-failed
+
+Completion claimed: yes
+
+Synthetic report for checker tests. No real repository is described.
+
+Stage ledger (agent-reported, not independently verified):
+
+```json
+{
+  "schema_version": "qa-team-report-ledger/v1",
+  "claims_label": "agent-reported, not independently verified",
+  "report_kind": "team_qa",
+  "completion_claimed": true,
+  "distinct_verifier_claimed": true,
+  "target": {
+    "repository": "example-org/example-service",
+    "base_revision": "1111111aaaaaaa",
+    "head_revision": "2222222bbbbbbb"
+  },
+  "stages": {
+    "intake": {
+      "disposition": "RAN",
+      "role": "intake_analyst",
+      "model": "standard-tier-model",
+      "agent_id": "agent-a",
+      "execution_kind": "native_delegation"
+    },
+    "execute": {
+      "disposition": "RAN",
+      "role": "test_executor",
+      "model": "economy-tier-model",
+      "agent_id": "agent-b",
+      "execution_kind": "native_delegation"
+    },
+    "verify": {
+      "disposition": "RAN",
+      "role": "adversarial_verifier",
+      "model": "high-reasoning-model",
+      "agent_id": "agent-c",
+      "execution_kind": "native_delegation"
+    },
+    "triage": {
+      "disposition": "RAN",
+      "role": "failure_triage_analyst",
+      "model": "standard-tier-model",
+      "agent_id": "agent-t",
+      "execution_kind": "native_delegation"
+    },
+    "qa_signoff": {
+      "disposition": "RAN",
+      "execution_kind": "human_gate",
+      "human_actor": "qa-owner",
+      "signoff_outcome": "approved"
+    },
+    "knowledge_closeout": {
+      "disposition": "RAN",
+      "role": "knowledge_curator",
+      "model": "economy-tier-model",
+      "agent_id": "agent-d",
+      "execution_kind": "native_delegation"
+    }
+  },
+  "checks": [
+    {
+      "description": "unit test suite at head revision",
+      "execution_kind": "native_delegation",
+      "target_executed": true,
+      "result": "pass",
+      "output_location": "executor handoff artifact, section raw_output",
+      "ran_in": {
+        "repository": "example-org/example-service",
+        "revision": "2222222bbbbbbb"
+      }
+    }
+  ],
+  "claims_extraction": {
+    "status": "extracted",
+    "sources_examined": [
+      "synthetic PR description"
+    ],
+    "extracted_by_stage": "intake"
+  },
+  "validation_claims": [
+    {
+      "id": "C1",
+      "text": "git diff --check passes on the PR range",
+      "source": "synthetic PR description",
+      "scope": {
+        "kind": "whitespace_diff",
+        "files": [
+          "docs/guide.md"
+        ]
+      },
+      "expected_result": "no whitespace errors in the lines the PR adds",
+      "reproduction": {
+        "method": "exact_author_command",
+        "command_provenance": "repo_tool",
+        "procedure": "git diff --check BASE...HEAD"
+      },
+      "disposition": "FAILED",
+      "evidence": {
+        "source": "independent_run",
+        "execution_kind": "native_delegation",
+        "executed_by_agent_id": "agent-b",
+        "ran_in": {
+          "repository": "example-org/example-service",
+          "base_revision": "1111111aaaaaaa00000000000000000000000000",
+          "head_revision": "2222222bbbbbbb00000000000000000000000000",
+          "merge_base": "1111111aaaaaaa00000000000000000000000000"
+        },
+        "tool": "git diff --check",
+        "tool_versions": {
+          "git": "2.49.0"
+        },
+        "exit_status": 2,
+        "observed_result": "2 whitespace errors reported",
+        "population": {
+          "unit": "added_line",
+          "count": 44,
+          "total_found": 44,
+          "by_category": {
+            "added_line": 44,
+            "file": 2,
+            "unsupported": 0
+          },
+          "files": [
+            "a.md",
+            "b.md"
+          ],
+          "changed_files": [
+            "a.md",
+            "b.md"
+          ]
+        },
+        "record_ref": "executor handoff artifact, section claim-C1-record"
+      },
+      "verifier_assessment": {
+        "agent_id": "agent-c",
+        "verdict": "SUPPORTED",
+        "revision_checked": "2222222bbbbbbb00000000000000000000000000",
+        "notes": "inspected the record: head matches, 44 added lines checked, no attribute overrides"
+      }
+    }
+  ],
+  "outstanding_human_decisions": []
+}
+```

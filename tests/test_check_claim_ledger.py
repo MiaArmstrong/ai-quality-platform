@@ -50,10 +50,15 @@ class SchemaShapeTests(unittest.TestCase):
             c.pop("evidence")
         self.assertEqual(["schema-invalid"], self.ids(excluded))
 
-    def test_independent_run_needs_the_mapped_record_fields(self):
-        for key in ("executed_by_agent_id", "ran_in", "exit_status", "defect_count", "record_ref", "record_sha256", "tool_versions"):
+    def test_independent_run_needs_who_where_and_what(self):
+        for key in ("execution_kind", "executed_by_agent_id", "ran_in", "observed_result", "record_ref"):
             with self.subTest(key):
-                self.assertEqual(["schema-invalid"], self.ids(lambda d: d["validation_claims"][0]["evidence"].pop(key)))
+                self.assertEqual({"schema-invalid"}, set(self.ids(lambda d: d["validation_claims"][0]["evidence"].pop(key))))
+
+    def test_registered_tool_evidence_needs_every_mapped_field(self):
+        for key in ("tool_versions", "exit_status", "defect_count", "unsupported_count", "record_sha256", "check_config", "population"):
+            with self.subTest(key):
+                self.assertIn("claim-evidence-record-incomplete", self.ids(lambda d: d["validation_claims"][0]["evidence"].pop(key)))
 
     def test_evidence_revisions_must_be_full_commit_ids(self):
         self.assertEqual(["schema-invalid"], self.ids(lambda d: d["validation_claims"][0]["evidence"]["ran_in"].update(head_revision="2222222")))
@@ -68,7 +73,7 @@ class SchemaShapeTests(unittest.TestCase):
         self.assertEqual(["schema-invalid"], self.ids(lambda d: d.update(claims_extraction={"status": "not_assessed"})))
 
     def test_claim_id_must_be_a_single_token(self):
-        for bad in ("C 1", "", "C1,C2", "-C1"):
+        for bad in ("C 1", "", "C1,C2", "-C1", "a", "claim", "x_y"):  # no space, comma or leading dash; at least one digit
             with self.subTest(bad):
                 self.assertEqual(["schema-invalid"], self.ids(lambda d: d["validation_claims"][0].update(id=bad)))
 

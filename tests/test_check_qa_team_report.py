@@ -44,7 +44,9 @@ ALL_RULE_IDS = {
     "claim-evidence-stale-head", "claim-stale-evidence-not-unknown", "claim-reproduced-exit-nonzero",
     "claim-reproduced-empty-population", "claim-reproduced-has-defects",
     "claim-failed-evidence-inconsistent", "claim-failed-without-triage",
-    "claim-exit-disposition-mismatch", "claim-count-mismatch", "claim-count-category-missing",
+    "claim-exit-disposition-mismatch", "claim-count-mismatch", "claim-reproduced-not-attempted", "claim-failure-relabelled",
+    "claim-evidence-wrong-check", "claim-evidence-tool-unrecognized", "claim-evidence-record-incomplete",
+    "claim-unsupported-count-contradiction",
     "claim-equivalent-scope-undisclosed", "claim-limits-undisclosed", "claim-limits-plain-supported",
     "claim-author-script-executed", "claim-extraction-missing", "claim-extraction-inconsistent",
     "claim-verifier-assessment-missing", "claim-verifier-agent-mismatch", "claim-verifier-not-distinct",
@@ -52,7 +54,7 @@ ALL_RULE_IDS = {
 }
 ALL_WARNING_IDS = {
     "base-equals-head", "completion-without-checks", "ledger-not-at-end",
-    "claims-none-found", "claim-count-differs-noted",
+    "claims-none-found", "claim-count-differs-noted", "claim-count-not-recorded", "claim-reproduced-refuted-open",
 }
 
 
@@ -120,7 +122,9 @@ class WarningTests(unittest.TestCase):
                            ("completion-no-target-checks", ["claims-none-found", "completion-without-checks"]),
                            ("ledger-not-at-end", ["ledger-not-at-end"]),
                            ("claim-count-differs-noted", ["claim-count-differs-noted"]),
-                           ("claim-category-missing-noted", ["claim-count-differs-noted"])):
+                           ("claim-category-missing-noted", ["claim-count-differs-noted"]),
+                           ("claim-count-not-recorded", ["claim-count-not-recorded"]),
+                           ("claim-reproduced-refuted-open", ["claim-reproduced-refuted-open"])):
             with self.subTest(name):
                 self.assertEqual(wids, sorted(checker.check_file(PASS_DIR / f"{name}.md").warning_ids))
 

@@ -103,6 +103,12 @@ Stage ledger (agent-reported, not independently verified):
       },
       "disposition": "UNKNOWN",
       "reason": "the PR head moved after the run; evidence kept as stale",
+      "verifier_assessment": {
+        "agent_id": "agent-c",
+        "verdict": "SUPPORTED",
+        "revision_checked": "3333333ccccccc00000000000000000000000000",
+        "notes": "inspected the record: head matches, 44 added lines checked, no attribute overrides"
+      },
       "stale_evidence": {
         "ran_in": {
           "repository": "example-org/example-service",

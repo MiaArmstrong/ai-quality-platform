@@ -96,9 +96,10 @@ Stage ledger (agent-reported, not independently verified):
         "count": 44
       },
       "reproduction": {
-        "method": "exact_author_command",
+        "method": "bounded_equivalent",
         "command_provenance": "known_tool",
-        "procedure": "python -I tools/reproduce_claims.py diff-check --repository example-org/example-service --base BASE --head HEAD --json"
+        "procedure": "python -I tools/reproduce_claims.py diff-check --repository example-org/example-service --base BASE --head HEAD --json",
+        "differences": "the author's exact command is not recorded; the tool pins core.whitespace and reads git objects at head, so the working tree is not consulted"
       },
       "disposition": "REPRODUCED",
       "evidence": {

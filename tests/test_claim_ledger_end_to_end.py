@@ -158,24 +158,24 @@ class EndToEnd(unittest.TestCase):
         _, record, claim = self.links_claim(repo, base, head)
         # 42 external URLs claimed, but the run counted none: the file_target total must not satisfy this.
         claim["claimed_population"] = {"category": "external_not_fetched", "unit": "link", "count": 42}
-        self.assertEqual(["claim-count-mismatch"], self.check(team_ledger(base, head, [claim])).rule_ids)
+        # a count claimed on links that are never fetched is also a limit (items_not_validated), so it needs listing
+        self.assertEqual({"claim-count-mismatch", "claim-limits-undisclosed", "claim-limits-plain-supported"}, set(self.check(team_ledger(base, head, [claim])).rule_ids))
         claim["claimed_population"] = {"category": "image", "unit": "link", "count": 3}
         claim["evidence"]["population"]["by_category"].pop("image")
-        self.assertEqual(["claim-count-category-missing"], self.check(team_ledger(base, head, [claim])).rule_ids)
+        self.assertEqual(["claim-count-mismatch"], self.check(team_ledger(base, head, [claim])).rule_ids)  # a category the run never counted
 
     def test_unsupported_syntax_must_be_disclosed_and_is_never_plain_supported(self):
         files = {"guide.md": "# Guide\n\n[a](page.md)\n<a href=\"mailto:x@example.invalid\">m</a>\n\n<div>\n[x](page.md)\n</div>\n"}
         repo, base, head = self.repo(DOCS, files)
         _, record = run_tool_subprocess(repo, "md-links", base, head)
         self.assertGreater(record["unsupported_count"], 0)
+        expected = ["unsupported_items", "items_not_validated"]  # an unsupported item and a seen-but-not-fetched URL
         undisclosed = claim_from_record("C1", record, "REPRODUCED", kind="markdown_links", verdict="SUPPORTED_WITH_CONCERNS")
-        undisclosed["reproduction"].pop("differences")
-        undisclosed["reproduction"]["method"] = "exact_author_command"  # keep claim-equivalent-scope-undisclosed out of this case
+        undisclosed["reproduction"]["differences"] = "unsupported items and an external URL were reported, not validated"  # prose is not read
         self.assertEqual(["claim-limits-undisclosed"], self.check(team_ledger(base, head, [undisclosed])).rule_ids)
-        plain = claim_from_record("C1", record, "REPRODUCED", kind="markdown_links", verdict="SUPPORTED")
+        plain = claim_from_record("C1", record, "REPRODUCED", kind="markdown_links", verdict="SUPPORTED", limits=expected)
         self.assertEqual(["claim-limits-plain-supported"], self.check(team_ledger(base, head, [plain])).rule_ids)
-        honest = claim_from_record("C1", record, "REPRODUCED", kind="markdown_links", verdict="SUPPORTED_WITH_CONCERNS",
-                                   differences=f"{record['unsupported_count']} unsupported item(s) were reported, not validated")
+        honest = claim_from_record("C1", record, "REPRODUCED", kind="markdown_links", verdict="SUPPORTED_WITH_CONCERNS", limits=expected)
         self.assertEqual([], self.check(team_ledger(base, head, [honest])).rule_ids)
 
     # ---- AC5: seeded defects and empty populations -------------------------------------------

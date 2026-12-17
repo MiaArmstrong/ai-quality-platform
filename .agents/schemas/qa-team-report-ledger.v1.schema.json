@@ -70,19 +70,20 @@
   "additionalProperties": false,
   "$defs": {
     "text": {"type": "string", "pattern": "\\S"},
+    "meaningful_text": {"type": "string", "pattern": "[^\\W_]", "description": "Free text that holds at least one letter or digit (a lone dot or dash is not a reason or a reference)."},
     "revision": {"type": "string", "pattern": "^[0-9a-f]{7,64}(?![\\s\\S])"},
     "full_sha": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})(?![\\s\\S])"},
     "full_sha_or_null": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/full_sha"}]},
-    "claim_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?![\\s\\S])", "description": "Token used to cite the claim in outstanding_human_decisions (matched as a whole token)."},
+    "claim_id": {"type": "string", "pattern": "^(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?![\\s\\S])", "description": "Contains at least one digit (so it cannot match an ordinary word). Token used to cite the claim in outstanding_human_decisions (matched as a whole token)."},
     "claims_extraction": {
       "type": "object",
       "description": "Whether intake looked for author validation claims. status extracted means validation_claims lists them; none_found means the examined sources contained none; not_assessed means intake did not look. The checker cannot see claims that were omitted.",
       "required": ["status"],
       "properties": {
         "status": {"enum": ["extracted", "none_found", "not_assessed"]},
-        "sources_examined": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}},
+        "sources_examined": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/meaningful_text"}},
         "extracted_by_stage": {"const": "intake"},
-        "reason": {"$ref": "#/$defs/text"}
+        "reason": {"$ref": "#/$defs/meaningful_text"}
       },
       "allOf": [
         {"if": {"properties": {"status": {"enum": ["extracted", "none_found"]}}, "required": ["status"]}, "then": {"required": ["sources_examined"]}},
@@ -119,32 +120,38 @@
         "ran_in": {"$ref": "#/$defs/claim_ran_in"},
         "tool": {"$ref": "#/$defs/text"},
         "tool_versions": {"type": "object", "additionalProperties": {"type": "string"}},
-        "exit_status": {"enum": [0, 1, 2, 3]},
+        "exit_status": {"type": "integer", "description": "Any integer. The meanings 0 clean, 1 defects, 2 prerequisite problem and 3 empty population apply only to tools/reproduce_claims.py; for another tool REPRODUCED needs 0 and FAILED a non-zero status. Absent for a manual inspection."},
         "observed_result": {"$ref": "#/$defs/text"},
         "population": {
-          "type": "object",
-          "required": ["unit", "count"],
-          "properties": {
-            "unit": {"$ref": "#/$defs/text"},
-            "count": {"type": "integer", "minimum": 0},
-            "files": {"type": "array", "items": {"type": "string"}},
-            "total_found": {"type": "integer", "minimum": 0},
-            "by_category": {"$ref": "#/$defs/category_counts"},
-            "changed_files": {"type": "array", "items": {"type": "string"}}
-          },
-          "additionalProperties": false
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "required": ["unit", "count"],
+              "properties": {
+                "unit": {"$ref": "#/$defs/text"},
+                "count": {"type": "integer", "minimum": 0},
+                "files": {"type": "array", "items": {"type": "string"}},
+                "total_found": {"type": "integer", "minimum": 0},
+                "by_category": {"$ref": "#/$defs/category_counts"},
+                "changed_files": {"type": "array", "items": {"type": "string"}}
+              },
+              "additionalProperties": false
+            }
+          ],
+          "description": "null at tool exit 2. Valid by_category keys: md-links file_target, anchor, image, case_mismatch, undefined_reference, external_not_fetched, unsupported; md-tables table, not_a_table, unsupported; diff-check added_line, file, unsupported. A claimed count may also use the special categories total_found and validated."
         },
         "changed_subset": {"oneOf": [{"type": "null"}, {"type": "object"}]},
         "check_config": {"type": "object"},
         "defect_count": {"type": "integer", "minimum": 0},
         "unsupported_count": {"type": "integer", "minimum": 0},
-        "record_ref": {"$ref": "#/$defs/text", "description": "Artifact that holds the full evidence record (never a second json fence in the report)."},
+        "record_ref": {"$ref": "#/$defs/meaningful_text", "description": "Artifact that holds the full evidence record (never a second json fence in the report)."},
         "record_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}(?![\\s\\S])"}
       },
       "allOf": [
         {
           "if": {"properties": {"source": {"const": "independent_run"}}, "required": ["source"]},
-          "then": {"required": ["execution_kind", "executed_by_agent_id", "ran_in", "tool", "tool_versions", "exit_status", "defect_count", "unsupported_count", "record_ref", "record_sha256"]}
+          "then": {"required": ["execution_kind", "executed_by_agent_id", "ran_in", "observed_result", "record_ref"]}
         }
       ],
       "additionalProperties": false
@@ -187,7 +194,8 @@
             "method": {"enum": ["exact_author_command", "bounded_equivalent", "manual_inspection", "not_attempted"]},
             "command_provenance": {"enum": ["known_tool", "repo_tool", "pr_supplied_script"], "description": "known_tool: a tool registered for this purpose (tools/reproduce_claims.py). repo_tool: a command already in the target repository's base revision. pr_supplied_script: a script the PR itself adds or changes; it is never executed to back REPRODUCED or FAILED."},
             "procedure": {"$ref": "#/$defs/text"},
-            "differences": {"$ref": "#/$defs/text", "description": "How the method differs from the author's (scope, unsupported syntax, overrides, narrowed paths)."}
+            "differences": {"$ref": "#/$defs/text", "description": "Free text for the reader: how the method differs from the author's. The checker does not read it, except that a bounded_equivalent method must have it."},
+            "limits": {"type": "array", "uniqueItems": true, "items": {"enum": ["unsupported_items", "narrowed_scope", "attribute_overrides", "items_not_validated", "manual_inspection"]}, "description": "Structured disclosure the checker compares with the evidence: unsupported_items (unsupported_count or by_category.unsupported above 0), narrowed_scope (--paths or an unmatched glob), attribute_overrides, items_not_validated (items seen but not validated, such as external URLs, or a count claimed on external_not_fetched or unsupported), manual_inspection (no tool run). Every limit the evidence implies must be listed and none of them may carry a plain SUPPORTED verdict."}
           },
           "allOf": [
             {"if": {"properties": {"method": {"enum": ["exact_author_command", "bounded_equivalent"]}}, "required": ["method"]}, "then": {"required": ["command_provenance", "procedure"]}}
@@ -195,17 +203,17 @@
           "additionalProperties": false
         },
         "disposition": {"enum": ["REPRODUCED", "FAILED", "BLOCKED", "UNKNOWN", "EXCLUDED"]},
-        "reason": {"$ref": "#/$defs/text"},
+        "reason": {"$ref": "#/$defs/meaningful_text"},
         "missing_prerequisite": {"$ref": "#/$defs/text"},
         "evidence": {"$ref": "#/$defs/claim_evidence"},
         "stale_evidence": {
           "type": "object",
           "description": "An earlier independent run kept for the record after the head moved. Allowed only under UNKNOWN.",
           "required": ["ran_in", "record_ref"],
-          "properties": {"ran_in": {"$ref": "#/$defs/claim_ran_in"}, "record_ref": {"$ref": "#/$defs/text"}, "note": {"$ref": "#/$defs/text"}},
+          "properties": {"ran_in": {"$ref": "#/$defs/claim_ran_in"}, "record_ref": {"$ref": "#/$defs/meaningful_text"}, "note": {"$ref": "#/$defs/text"}},
           "additionalProperties": false
         },
-        "count_note": {"$ref": "#/$defs/text", "description": "Required by the checker when the claimed count differs from the independently observed count of the same category, or the category was not observed."},
+        "count_note": {"$ref": "#/$defs/meaningful_text", "description": "Required by the checker when the claimed count differs from the independently observed count of the same category, or the category was not observed."},
         "verifier_assessment": {"$ref": "#/$defs/verifier_assessment"}
       },
       "allOf": [

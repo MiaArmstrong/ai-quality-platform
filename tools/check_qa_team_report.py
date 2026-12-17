@@ -404,6 +404,10 @@ def rule_completion_failure_without_triage(ledger):
 
 CLAIM_GAPS = ("BLOCKED", "UNKNOWN", "EXCLUDED")
 CLAIM_BACKING = ("REPRODUCED", "FAILED")
+# Registered tool and the claim scope kind each subcommand can back. `other` never matches.
+REPRO_SCOPE = {"md-links": "markdown_links", "md-tables": "markdown_tables", "diff-check": "whitespace_diff"}
+_REPRO_TOOL = re.compile(r"^tools/reproduce_claims\.py (md-links|md-tables|diff-check)$")
+REPRO_REQUIRED = ("tool_versions", "exit_status", "defect_count", "unsupported_count", "record_sha256", "check_config")
 
 
 def _evidence(claim):
@@ -418,6 +422,10 @@ def _backing(claim):
     return claim.get("disposition") in CLAIM_BACKING
 
 
+def _independent_claims(ledger):
+    return [c for c in _claims(ledger) if _independent(c)]
+
+
 def _backing_independent(ledger):
     return [c for c in _claims(ledger) if _backing(c) and _independent(c)]
 
@@ -430,16 +438,39 @@ def _is_team(ledger):
     return ledger.get("report_kind") == "team_qa"
 
 
-def _limits(claim):
+def _subcommand(claim):
+    """The reproduce_claims.py subcommand named by the evidence tool, or None (exact match only)."""
+    m = _REPRO_TOOL.match(_evidence(claim).get("tool") or "")
+    return m.group(1) if m else None
+
+
+def _method(claim):
+    return (claim.get("reproduction") or {}).get("method")
+
+
+def _manual(claim):
+    return _method(claim) == "manual_inspection" and _subcommand(claim) is None
+
+
+def _expected_limits(claim):
+    """Limits the evidence implies; each must be listed in reproduction.limits and none may carry a plain SUPPORTED."""
     ev = _evidence(claim)
     cfg = ev.get("check_config") or {}
+    pop = ev.get("population") or {}
+    by_cat = pop.get("by_category") or {}
     out = []
-    if (ev.get("unsupported_count") or 0) > 0:
-        out.append(f"{ev['unsupported_count']} unsupported item(s)")
+    if (ev.get("unsupported_count") or 0) > 0 or (by_cat.get("unsupported") or 0) > 0:
+        out.append("unsupported_items")
     if cfg.get("scope") == "paths" or cfg.get("unmatched_paths"):
-        out.append("scope narrowed by --paths")
+        out.append("narrowed_scope")
     if cfg.get("attribute_overrides"):
-        out.append("attribute override(s)")
+        out.append("attribute_overrides")
+    total, count = pop.get("total_found"), pop.get("count")
+    seen_not_validated = isinstance(total, int) and isinstance(count, int) and total - count - (by_cat.get("unsupported") or 0) > 0
+    if seen_not_validated or (claim.get("claimed_population") or {}).get("category") in ("external_not_fetched", "unsupported"):
+        out.append("items_not_validated")
+    if _manual(claim):
+        out.append("manual_inspection")
     return out
 
 
@@ -451,6 +482,13 @@ def rule_claim_id_duplicate(ledger):
             out.append(Finding("claim-id-duplicate", f"claim id {c['id']!r} is used more than once (ids are compared case-insensitively)"))
         seen.add(key)
     return out
+
+
+def rule_claim_reproduced_not_attempted(ledger):
+    return [
+        Finding("claim-reproduced-not-attempted", f"claim {c['id']} is {c['disposition']} but its reproduction method is not_attempted")
+        for c in _claims(ledger) if _backing(c) and _method(c) == "not_attempted"
+    ]
 
 
 def rule_claim_reproduced_author_only(ledger):
@@ -502,11 +540,17 @@ def rule_claim_evidence_base_mismatch(ledger):
 
 
 def rule_claim_evidence_stale_head(ledger):
+    """Evidence kept in `evidence` must be at the target head, whatever the disposition.
+
+    A backing claim also needs a head (null is not a head). A gap claim may carry an unresolved
+    (null) head, for example at tool exit 2; an earlier run belongs in stale_evidence under UNKNOWN."""
     target = (ledger.get("target") or {}).get("head_revision")
-    return [
-        Finding("claim-evidence-stale-head", f"claim {c['id']} evidence ran at head {_evidence(c)['ran_in'].get('head_revision')!r}, not the target head {target!r}; keep it as stale_evidence under UNKNOWN and re-run")
-        for c in _backing_independent(ledger) if _differs(_evidence(c)["ran_in"].get("head_revision"), target)
-    ]
+    out = []
+    for c in _independent_claims(ledger):
+        head = _evidence(c)["ran_in"].get("head_revision")
+        if (_backing(c) or head) and _differs(head, target):
+            out.append(Finding("claim-evidence-stale-head", f"claim {c['id']} ({c['disposition']}) evidence ran at head {head!r}, not the target head {target!r}; keep an earlier run as stale_evidence under UNKNOWN and re-run"))
+    return out
 
 
 def rule_claim_stale_evidence_not_unknown(ledger):
@@ -518,8 +562,9 @@ def rule_claim_stale_evidence_not_unknown(ledger):
 
 def rule_claim_reproduced_exit_nonzero(ledger):
     return [
-        Finding("claim-reproduced-exit-nonzero", f"claim {c['id']} is REPRODUCED but the tool exit status was {_evidence(c).get('exit_status')}, not 0")
-        for c in _backing_independent(ledger) if c["disposition"] == "REPRODUCED" and _evidence(c).get("exit_status") != 0
+        Finding("claim-reproduced-exit-nonzero", f"claim {c['id']} is REPRODUCED but the tool exit status was {_evidence(c)['exit_status']}, not 0")
+        for c in _backing_independent(ledger)
+        if c["disposition"] == "REPRODUCED" and _evidence(c).get("exit_status") not in (None, 0)
     ]
 
 
@@ -539,18 +584,26 @@ def rule_claim_reproduced_has_defects(ledger):
 
 
 def rule_claim_failed_evidence_inconsistent(ledger):
+    """FAILED: our tool needs exit 1 and defects; another tool a non-zero exit; a manual inspection defects. All need a non-empty population."""
     out = []
     for c in _backing_independent(ledger):
         if c["disposition"] != "FAILED":
             continue
         ev = _evidence(c)
+        status = ev.get("exit_status")
         problems = []
-        if ev.get("exit_status") != 1:
-            problems.append(f"exit status {ev.get('exit_status')} is not 1")
+        if _subcommand(c):
+            if status != 1:
+                problems.append(f"exit status {status} is not 1")
+            if (ev.get("defect_count") or 0) < 1:
+                problems.append("no defect is recorded")
+        elif _manual(c):
+            if (ev.get("defect_count") or 0) < 1:
+                problems.append("no defect is recorded")
+        elif status in (None, 0):
+            problems.append(f"exit status {status} is not a non-zero status")
         if ((ev.get("population") or {}).get("count") or 0) < 1:
             problems.append("the checked population is empty")
-        if (ev.get("defect_count") or 0) < 1:
-            problems.append("no defect is recorded")
         if problems:
             out.append(Finding("claim-failed-evidence-inconsistent", f"claim {c['id']} is FAILED but " + "; ".join(problems)))
     return out
@@ -563,16 +616,88 @@ def rule_claim_failed_without_triage(ledger):
     return []
 
 
-def rule_claim_exit_disposition_mismatch(ledger):
+def rule_claim_failure_relabelled(ledger):
+    """A real failure of our tool at the current head is FAILED; it cannot be shown as EXCLUDED, UNKNOWN or BLOCKED."""
+    target = ledger.get("target") or {}
     out = []
-    for c in _claims(ledger):
-        if not _independent(c):
+    for c in _independent_claims(ledger):
+        ev = _evidence(c)
+        ran_in = ev["ran_in"]
+        if _subcommand(c) is None or c["disposition"] in CLAIM_BACKING:
+            continue
+        current = ran_in["repository"] == target.get("repository") and not _differs(ran_in.get("head_revision"), target.get("head_revision"))
+        if current and (ev.get("exit_status") == 1 or (ev.get("defect_count") or 0) > 0):
+            out.append(Finding("claim-failure-relabelled", f"claim {c['id']} is {c['disposition']} but an independent run at the target head recorded defects (exit status {ev.get('exit_status')}, {ev.get('defect_count')} defect(s)); that is a FAILED claim"))
+    return out
+
+
+def rule_claim_exit_disposition_mismatch(ledger):
+    """Meanings of exit 2 and 3 apply to tools/reproduce_claims.py only."""
+    out = []
+    for c in _independent_claims(ledger):
+        if _subcommand(c) is None:
             continue
         status, disp = _evidence(c).get("exit_status"), c["disposition"]
         if status == 3 and disp != "UNKNOWN":
             out.append(Finding("claim-exit-disposition-mismatch", f"claim {c['id']} has tool exit status 3 (empty or vacuous population) and can only be UNKNOWN, not {disp}"))
         if status == 2 and disp not in ("BLOCKED", "UNKNOWN"):
             out.append(Finding("claim-exit-disposition-mismatch", f"claim {c['id']} has tool exit status 2 (prerequisite or usage problem) and can only be BLOCKED or UNKNOWN, not {disp}"))
+    return out
+
+
+def rule_claim_evidence_wrong_check(ledger):
+    return [
+        Finding("claim-evidence-wrong-check", f"claim {c['id']} has scope kind {c['scope']['kind']!r} but its evidence is {_evidence(c)['tool']!r}, which can only back {REPRO_SCOPE[_subcommand(c)]!r}")
+        for c in _independent_claims(ledger) if _subcommand(c) and c["scope"]["kind"] != REPRO_SCOPE[_subcommand(c)]
+    ]
+
+
+def rule_claim_evidence_tool_unrecognized(ledger):
+    """An evidence tool is either exactly a registered tools/reproduce_claims.py command (then the full record fields apply) or not.
+
+    Naming no tool, a near-miss name, or known_tool provenance with another name cannot be used to skip the record fields."""
+    out = []
+    for c in _independent_claims(ledger):
+        if _subcommand(c):
+            continue
+        ev, repro = _evidence(c), c.get("reproduction") or {}
+        tool = (ev.get("tool") or "").strip()
+        why = None
+        if repro.get("method") in ("exact_author_command", "bounded_equivalent") and not tool:
+            why = "the method runs a command but the evidence names no tool"
+        elif repro.get("command_provenance") == "known_tool":
+            why = f"known_tool provenance needs the exact tool string 'tools/reproduce_claims.py md-links|md-tables|diff-check', not {tool!r}"
+        elif re.search(r"reproduce[ _-]?claims", f"{tool} {repro.get('procedure') or ''}", re.IGNORECASE):
+            why = f"the tool or procedure mentions reproduce_claims but the tool string {tool!r} is not exactly a registered command"
+        if why:
+            out.append(Finding("claim-evidence-tool-unrecognized", f"claim {c['id']}: {why}"))
+    return out
+
+
+def rule_claim_evidence_record_incomplete(ledger):
+    """Evidence from tools/reproduce_claims.py carries every mapped record field (population may be null only at exit 2)."""
+    out = []
+    for c in _independent_claims(ledger):
+        if not _subcommand(c):
+            continue
+        ev = _evidence(c)
+        missing = [k for k in REPRO_REQUIRED if k not in ev]
+        if ev.get("exit_status") != 2 and ev.get("population") is None:
+            missing.append("population")
+        if missing:
+            out.append(Finding("claim-evidence-record-incomplete", f"claim {c['id']} evidence from {ev['tool']!r} lacks {sorted(missing)} (map every field of the record)"))
+        if ev.get("exit_status") not in (None, 0, 1, 2, 3):
+            out.append(Finding("claim-evidence-record-incomplete", f"claim {c['id']} exit status {ev['exit_status']} is not a status the tool can produce (0, 1, 2, 3)"))
+    return out
+
+
+def rule_claim_unsupported_count_contradiction(ledger):
+    out = []
+    for c in _independent_claims(ledger):
+        ev = _evidence(c)
+        by_cat = (ev.get("population") or {}).get("by_category") or {}
+        if "unsupported" in by_cat and "unsupported_count" in ev and by_cat["unsupported"] != ev["unsupported_count"]:
+            out.append(Finding("claim-unsupported-count-contradiction", f"claim {c['id']} has unsupported_count {ev['unsupported_count']} but population.by_category.unsupported {by_cat['unsupported']}"))
     return out
 
 
@@ -597,17 +722,19 @@ def _count_problem(c):
 
 
 def rule_claim_count_mismatch(ledger):
-    return [
-        Finding("claim-count-mismatch", f"claim {c['id']} claims {c['claimed_population']['count']} {c['claimed_population']['category']} but the independent run counted {_observed_counts(_evidence(c))[c['claimed_population']['category']]} in that category, and no count_note explains it")
-        for c in _backing_independent(ledger) if _count_problem(c) == "mismatch" and "count_note" not in c
-    ]
-
-
-def rule_claim_count_category_missing(ledger):
-    return [
-        Finding("claim-count-category-missing", f"claim {c['id']} claims a count of category {c['claimed_population']['category']!r} that the independent run did not observe (categories seen: {sorted(_observed_counts(_evidence(c)))}), and no count_note explains it")
-        for c in _backing_independent(ledger) if _count_problem(c) == "missing" and "count_note" not in c
-    ]
+    """The claimed count must equal the independently counted number of the SAME category. A category the run did not observe counts as a mismatch."""
+    out = []
+    for c in _backing_independent(ledger):
+        problem = _count_problem(c)
+        if not problem or "count_note" in c:
+            continue
+        claimed = c["claimed_population"]
+        observed = _observed_counts(_evidence(c))
+        if problem == "missing":
+            out.append(Finding("claim-count-mismatch", f"claim {c['id']} claims a count of category {claimed['category']!r} that the independent run did not observe (categories seen: {sorted(observed)}), and no count_note explains it"))
+        else:
+            out.append(Finding("claim-count-mismatch", f"claim {c['id']} claims {claimed['count']} {claimed['category']} but the independent run counted {observed[claimed['category']]} in that category, and no count_note explains it"))
+    return out
 
 
 def rule_claim_equivalent_scope_undisclosed(ledger):
@@ -619,16 +746,19 @@ def rule_claim_equivalent_scope_undisclosed(ledger):
 
 
 def rule_claim_limits_undisclosed(ledger):
-    return [
-        Finding("claim-limits-undisclosed", f"claim {c['id']} evidence has {', '.join(_limits(c))}, but reproduction.differences does not disclose it")
-        for c in _backing_independent(ledger) if _limits(c) and "differences" not in (c.get("reproduction") or {})
-    ]
+    out = []
+    for c in _backing_independent(ledger):
+        listed = (c.get("reproduction") or {}).get("limits") or []
+        missing = [x for x in _expected_limits(c) if x not in listed]
+        if missing:
+            out.append(Finding("claim-limits-undisclosed", f"claim {c['id']} evidence implies the limit(s) {missing}, which reproduction.limits does not list"))
+    return out
 
 
 def rule_claim_limits_plain_supported(ledger):
     return [
-        Finding("claim-limits-plain-supported", f"claim {c['id']} evidence has {', '.join(_limits(c))} but the verdict is a plain SUPPORTED (use SUPPORTED_WITH_CONCERNS)")
-        for c in _backing_independent(ledger) if _limits(c) and (c.get("verifier_assessment") or {}).get("verdict") == "SUPPORTED"
+        Finding("claim-limits-plain-supported", f"claim {c['id']} evidence implies the limit(s) {_expected_limits(c)} but the verdict is a plain SUPPORTED (use SUPPORTED_WITH_CONCERNS)")
+        for c in _backing_independent(ledger) if _expected_limits(c) and (c.get("verifier_assessment") or {}).get("verdict") == "SUPPORTED"
     ]
 
 
@@ -690,6 +820,8 @@ def rule_claim_verifier_agent_mismatch(ledger):
 
 
 def rule_claim_verifier_not_distinct(ledger):
+    """Binding the executor to the execute stage and the assessor to the verify stage does not stop one agent doing both
+    when no distinct verifier is claimed and the report is incomplete, so this rule is kept (see tests)."""
     return [
         Finding("claim-verifier-not-distinct", f"claim {c['id']} is assessed by the agent that executed its evidence ({c['verifier_assessment']['agent_id']!r})")
         for c in _claims(ledger)
@@ -699,11 +831,12 @@ def rule_claim_verifier_not_distinct(ledger):
 
 
 def rule_claim_verifier_revision_mismatch(ledger):
+    """Only for REPRODUCED and FAILED claims: a stale UNKNOWN claim may keep the verifier's assessment of the old head."""
     head = (ledger.get("target") or {}).get("head_revision")
     return [
         Finding("claim-verifier-revision-mismatch", f"claim {c['id']} verifier inspected revision {c['verifier_assessment']['revision_checked']!r}, not the target head {head!r}")
         for c in _claims(ledger)
-        if "verifier_assessment" in c and _differs(c["verifier_assessment"]["revision_checked"], head)
+        if _backing(c) and "verifier_assessment" in c and _differs(c["verifier_assessment"]["revision_checked"], head)
     ]
 
 
@@ -751,6 +884,7 @@ LEDGER_RULES: tuple[Rule, ...] = (
     rule_single_agent_has_team_fields,
     rule_single_agent_completion_claim,
     rule_claim_id_duplicate,
+    rule_claim_reproduced_not_attempted,
     rule_claim_reproduced_author_only,
     rule_claim_evidence_nontarget_kind,
     rule_claim_evidence_agent_mismatch,
@@ -763,9 +897,13 @@ LEDGER_RULES: tuple[Rule, ...] = (
     rule_claim_reproduced_has_defects,
     rule_claim_failed_evidence_inconsistent,
     rule_claim_failed_without_triage,
+    rule_claim_failure_relabelled,
     rule_claim_exit_disposition_mismatch,
+    rule_claim_evidence_wrong_check,
+    rule_claim_evidence_tool_unrecognized,
+    rule_claim_evidence_record_incomplete,
+    rule_claim_unsupported_count_contradiction,
     rule_claim_count_mismatch,
-    rule_claim_count_category_missing,
     rule_claim_equivalent_scope_undisclosed,
     rule_claim_limits_undisclosed,
     rule_claim_limits_plain_supported,
@@ -806,7 +944,12 @@ def ledger_warnings(ledger, ends_with_block: bool | None = None) -> list[Finding
     for c in _backing_independent(ledger):
         problem = _count_problem(c)
         if problem and "count_note" in c:
-            out.append(Finding("claim-count-differs-noted", f"claim {c['id']} claimed count differs from the independent {problem if problem == 'missing' else 'count'} and is explained by count_note; read the note"))
+            out.append(Finding("claim-count-differs-noted", f"claim {c['id']} claimed count differs from the independent run ({problem} category {c['claimed_population']['category']!r}); only count_note explains it, read the note"))
+    for c in _claims(ledger):
+        if re.search(r"[0-9]", c["text"]) and "claimed_population" not in c:
+            out.append(Finding("claim-count-not-recorded", f"claim {c['id']} text contains a number but no claimed_population is recorded, so the number is never compared"))
+        if not _completion(ledger) and c["disposition"] == "REPRODUCED" and (c.get("verifier_assessment") or {}).get("verdict") in ("REFUTED", "INSUFFICIENT_EVIDENCE"):
+            out.append(Finding("claim-reproduced-refuted-open", f"REPRODUCED claim {c['id']} has verifier verdict {c['verifier_assessment']['verdict']}; it cannot be completed as it stands"))
     if ends_with_block is False:
         out.append(Finding("ledger-not-at-end", "the report should end with the ledger block; text follows it"))
     return out

@@ -99,7 +99,10 @@ Stage ledger (agent-reported, not independently verified):
         "method": "bounded_equivalent",
         "command_provenance": "known_tool",
         "procedure": "python -I tools/reproduce_claims.py diff-check --repository example-org/example-service --base BASE --head HEAD --json",
-        "differences": "the tool reports 2 unsupported item(s) and narrows scope; they were not validated"
+        "differences": "the tool reports 2 unsupported item(s) and narrows scope; they were not validated",
+        "limits": [
+          "unsupported_items"
+        ]
       },
       "disposition": "REPRODUCED",
       "evidence": {
@@ -127,7 +130,7 @@ Stage ledger (agent-reported, not independently verified):
           "by_category": {
             "added_line": 44,
             "file": 2,
-            "unsupported": 0
+            "unsupported": 2
           },
           "files": [
             "a.md",
