@@ -187,6 +187,21 @@ class B6OtherToolsAndDodges(unittest.TestCase):
         self.assertEqual([], ids(lambda d: self.other_tool(d, 0, "REPRODUCED")))
         self.assertEqual(["claim-failed-evidence-inconsistent"], ids(lambda d: self.other_tool(d, 0, "FAILED")))
 
+    def test_our_tools_evidence_keeps_the_fields_its_limits_come_from(self):
+        # the shared example is diff-check evidence
+        for path in (("population", "total_found"), ("population", "by_category"), ("check_config", "attribute_overrides")):
+            with self.subTest(path):
+                self.assertIn("claim-evidence-record-incomplete", ids(lambda d, p=path: claim(d)["evidence"][p[0]].pop(p[1])))
+        self.assertIn("claim-evidence-record-incomplete", ids(lambda d: claim(d)["evidence"].update(check_config={})))
+        for key in ("scope", "paths", "unmatched_paths"):  # md-links evidence
+            with self.subTest(key):
+                def md(d, key=key):
+                    c = claim(d)
+                    c["scope"]["kind"] = "markdown_links"
+                    c["evidence"]["tool"] = "tools/reproduce_claims.py md-links"
+                    c["evidence"]["check_config"] = {k: v for k, v in {"scope": "all_markdown_at_head", "paths": [], "unmatched_paths": []}.items() if k != key}
+                self.assertIn("claim-evidence-record-incomplete", ids(md))
+
     def test_another_tools_reproduction_needs_a_recorded_exit_status(self):
         def no_status(d):
             self.other_tool(d, 0, "REPRODUCED")

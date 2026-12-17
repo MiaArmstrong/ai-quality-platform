@@ -424,6 +424,10 @@ CLAIM_BACKING = ("REPRODUCED", "FAILED")
 REPRO_SCOPE = {"md-links": "markdown_links", "md-tables": "markdown_tables", "diff-check": "whitespace_diff"}
 _REPRO_TOOL = re.compile(r"tools/reproduce_claims\.py (md-links|md-tables|diff-check)")
 REPRO_REQUIRED = ("tool_versions", "exit_status", "defect_count", "unsupported_count", "record_sha256", "check_config")
+# the record fields the limits are derived from; without them a limit could go undisclosed
+REPRO_POPULATION_REQUIRED = ("unit", "count", "total_found", "by_category")
+REPRO_CONFIG_REQUIRED = {"md-links": ("scope", "paths", "unmatched_paths"), "md-tables": ("scope", "paths", "unmatched_paths"),
+                         "diff-check": ("attribute_overrides",)}
 
 
 def _evidence(claim):
@@ -700,7 +704,8 @@ def rule_claim_evidence_tool_unrecognized(ledger):
 
 
 def rule_claim_evidence_record_incomplete(ledger):
-    """Evidence from tools/reproduce_claims.py carries every mapped record field (population may be null only at exit 2)."""
+    """Evidence from tools/reproduce_claims.py carries every mapped record field (population may be null only at exit 2),
+    including the population and check_config fields that the limits are derived from."""
     out = []
     for c in _independent_claims(ledger):
         if not _subcommand(c):
@@ -709,6 +714,10 @@ def rule_claim_evidence_record_incomplete(ledger):
         missing = [k for k in REPRO_REQUIRED if k not in ev]
         if ev.get("exit_status") != 2 and ev.get("population") is None:
             missing.append("population")
+        if ev.get("exit_status") != 2:
+            pop, cfg = ev.get("population") or {}, ev.get("check_config") or {}
+            missing += [f"population.{k}" for k in REPRO_POPULATION_REQUIRED if ev.get("population") is not None and k not in pop]
+            missing += [f"check_config.{k}" for k in REPRO_CONFIG_REQUIRED.get(_subcommand(c), ()) if k not in cfg]
         if missing:
             out.append(Finding("claim-evidence-record-incomplete", f"claim {c['id']} evidence from {ev['tool']!r} lacks {sorted(missing)} (map every field of the record)"))
         if ev.get("exit_status") not in (None, 0, 1, 2, 3):

@@ -137,7 +137,7 @@ class RuleEdgeTests(unittest.TestCase):
         for cfg in ({"scope": "paths"}, {"scope": "all_markdown_at_head", "unmatched_paths": ["docs/*.md"]}, {"attribute_overrides": [{"file": ".gitattributes"}]}):
             with self.subTest(cfg):
                 def narrow(d):
-                    d["validation_claims"][0]["evidence"]["check_config"] = cfg
+                    d["validation_claims"][0]["evidence"]["check_config"].update(cfg)
                     d["validation_claims"][0]["reproduction"].pop("differences")
                     d["validation_claims"][0]["verifier_assessment"]["verdict"] = "SUPPORTED_WITH_CONCERNS"
                 self.assertEqual(["claim-equivalent-scope-undisclosed", "claim-limits-undisclosed"], sorted(self.ids(narrow)))
