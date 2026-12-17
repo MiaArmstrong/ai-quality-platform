@@ -46,6 +46,14 @@ verdict, and human-gate references. It does not execute workflows.
 slice for the `automate` workflow. See `orchestration/README.md` for commands and
 scope boundaries. The `qa` and `release-testing` workflows remain declarative.
 
+## QA claim reproduction
+
+`qa-ticket-intake` (step 9a), the Test Executor and the Adversarial Verifier roles and
+`qa-agent-team` describe how author validation claims are extracted, reproduced with
+`tools/reproduce_claims.py` and challenged. `tools/check_qa_team_report.py` checks the
+resulting claim ledger offline (`claim-*` rules). The runtime does not run these tools
+and authorization to run them is prose-only until issue #7.
+
 ## Capability authorization
 
 `.agents/capabilities.v1.json` is the central registry of stable, provider-neutral

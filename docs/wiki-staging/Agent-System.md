@@ -82,6 +82,15 @@ Consequences:
   stages ran. A check may record `result` (`pass`, `fail`, `error`); a completion
   claim with a failing check and triage not run is rejected. A check with no
   `result` is treated as unknown and creates no triage requirement.
+- Author validation claims (#14): intake extracts them into the optional
+  `validation_claims` ledger section, the Test Executor reproduces the low-cost ones
+  with `tools/reproduce_claims.py` (links, tables, `git diff --check`), and the Adversarial
+  Verifier inspects the evidence record and the revision it covers. The report keeps
+  author-reported results, independently reproduced results and gaps apart. The checker
+  (`claim-*` rules, see Testing Strategy) rejects author-only evidence, stale heads,
+  count mismatches and a completion claim without `claims_extraction`. It cannot detect an
+  omitted claim or invented evidence. The orchestration runtime does not run these
+  tools, and authorization to run them is prose-only until #7.
 - The host-invocation evaluation procedure and the deferred live capture
   experiment are tracked in #59. No live capture result is claimed.
 

@@ -39,8 +39,10 @@ this tool really ran. The tool cannot prove that, and the record's
 record means the checked population had no defects; it does not mean the PR is
 correct.
 
-Mapping from this record to the PR 2 stage-ledger `evidence` object (frozen here
-so the two PRs agree; the ledger itself is NOT part of this change):
+Mapping from this record to the stage-ledger `evidence` object (frozen in PR 1 and
+implemented by the optional `validation_claims` section of
+.agents/schemas/qa-team-report-ledger.v1.schema.json; the report checker
+tools/check_qa_team_report.py applies the claim-* rules to it):
   record.tool             -> evidence.tool
   record.tool_versions    -> evidence.tool_versions
   record.exit_status      -> evidence.exit_status
@@ -58,6 +60,14 @@ so the two PRs agree; the ledger itself is NOT part of this change):
   record.record_sha256    -> evidence.record_sha256
   the full record JSON    -> the artifact that evidence.record_ref points to
   record.claimed_comparison -> compared with the ledger claim's claimed_population
+  Added by the executor (not in the record): evidence.source = independent_run,
+  evidence.execution_kind, evidence.executed_by_agent_id (the execute stage's agent),
+  evidence.record_ref (the artifact that holds the full record).
+  Copy each value as printed: at exit 2 population is null and the ran_in revisions may be
+  null; at exit 3 the population has count 0. Valid by_category names: md-links file_target,
+  anchor, image, case_mismatch, undefined_reference, external_not_fetched, unsupported;
+  md-tables table, not_a_table, unsupported; diff-check added_line, file, unsupported. A
+  claimed count may also name total_found or validated.
 
 Scope and limits (documented, not hidden):
 - md-links and md-tables examine ALL Markdown files (*.md) at --head (or those

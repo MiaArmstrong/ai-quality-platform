@@ -24,6 +24,18 @@ Use `.agents/standards/adversarial-verification.md`.
 - check mutation-verification evidence
 - identify unsupported confidence
 - look for correlated-agent blind spots
+- for each reproduced or failed author claim, inspect the evidence record rather
+  than the author's conclusion: that it ran at the target head (record the full
+  commit id you inspected as `revision_checked`, `claim-verifier-revision-mismatch`),
+  that the population is non-empty, that unsupported items, narrowed scope and
+  attribute overrides are disclosed (`claim-limits-undisclosed`,
+  `claim-limits-plain-supported`), that a claimed count matches the same category
+  (`claim-count-mismatch`), and that the result supports the claim; record the
+  verdict as `verifier_assessment` under your own agent id
+  (`claim-verifier-assessment-missing`, `claim-verifier-agent-mismatch`,
+  `claim-verifier-not-distinct`)
+- never promote an author-only or stale result to independently reproduced
+  (`claim-reproduced-author-only`, `claim-evidence-stale-head`)
 
 ## Mindset
 

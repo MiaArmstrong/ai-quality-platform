@@ -70,6 +70,13 @@ Stage ledger (agent-reported, not independently verified):
       }
     }
   ],
+  "claims_extraction": {
+    "status": "none_found",
+    "sources_examined": [
+      "synthetic PR description"
+    ],
+    "extracted_by_stage": "intake"
+  },
   "outstanding_human_decisions": []
 }
 ```

@@ -242,6 +242,49 @@ repository names compare exactly (case-sensitive), agent ids compare after
 `strip()` and `casefold()`, duplicate JSON keys are rejected, and a ledger hidden
 only inside an HTML comment is not detected.
 
+## Claim ledger and report checker rules (issue #14)
+
+The stage ledger takes two optional, additive sections: `claims_extraction` (intake
+records whether it looked for author validation claims: `extracted`, `none_found` with
+the sources examined, or `not_assessed` with a reason) and `validation_claims` (one
+entry per claim with scope, expected result, claimed count, reproduction method and
+provenance, a disposition of `REPRODUCED`, `FAILED`, `BLOCKED`, `UNKNOWN` or `EXCLUDED`,
+evidence mapped from the tool's record, and the verifier's assessment). The schema
+checks shape and required-when conditions only; every value rule is a named checker
+rule, so each fires after the schema passes:
+
+| Area | Rule ids |
+| --- | --- |
+| Independence | `claim-reproduced-author-only`, `claim-evidence-nontarget-kind` (mock or provider-only), `claim-author-script-executed`, `claim-reproduced-not-attempted` |
+| Binding | `claim-evidence-agent-mismatch`, `claim-evidence-repo-mismatch`, `claim-evidence-base-mismatch`, `claim-evidence-stale-head` (any disposition: an old-head run belongs in `stale_evidence` under UNKNOWN), `claim-stale-evidence-not-unknown`, `claim-evidence-wrong-check` (scope kind must match the subcommand) |
+| Result | `claim-reproduced-exit-nonzero`, `claim-reproduced-empty-population`, `claim-reproduced-has-defects`, `claim-failed-evidence-inconsistent`, `claim-failed-without-triage`, `claim-failure-relabelled` (independent evidence at the current head with defects, from any tool, must be FAILED), `claim-failed-refuted-not-listed` (under completion a FAILED claim the verifier REFUTED must be listed), `claim-exit-disposition-mismatch` |
+| Evidence shape | `claim-evidence-record-incomplete` and `claim-evidence-tool-unrecognized` (evidence naming `tools/reproduce_claims.py` with one of its three subcommands exactly must carry every mapped field; a missing, misspelled or reworded tool name cannot skip them), `claim-unsupported-count-contradiction` |
+| Counts and limits | `claim-count-mismatch` (compared per category, including a category the run did not observe; a `count_note` downgrades it to the warning `claim-count-differs-noted`), `claim-equivalent-scope-undisclosed`, `claim-limits-undisclosed`, `claim-limits-plain-supported` |
+| Extraction | `claim-extraction-missing` (a `team_qa` completion claim needs `extracted` or `none_found`), `claim-extraction-inconsistent`, `claim-id-duplicate` |
+| Verifier | `claim-verifier-assessment-missing`, `claim-verifier-agent-mismatch`, `claim-verifier-not-distinct`, `claim-verifier-revision-mismatch`, `claim-reproduced-refuted-completion` |
+| Gaps | `claim-gap-not-listed` (each `BLOCKED`, `UNKNOWN` or `EXCLUDED` claim id must appear as a whole token in `outstanding_human_decisions` under a completion claim; `C1` does not match `C10`) |
+
+The exit-status meanings (0 clean, 1 defects, 2 prerequisite, 3 empty) apply to `tools/reproduce_claims.py` only: any integer exit status can be recorded for another tool (REPRODUCED needs a recorded 0, FAILED non-zero), and a manual inspection needs no tool fields, but both still need an independent run in the target repository at its revisions, a non-empty population and an observed result. `reproduction.limits` is a structured list (`unsupported_items`, `narrowed_scope`, `attribute_overrides`, `items_not_validated`, `manual_inspection`): the checker derives the limits from the evidence, requires each to be listed and forbids a plain SUPPORTED verdict when any applies. `differences` is free text for the reader and is not read (a bounded equivalent must have it). Claim ids need a digit; `reason`, `count_note`, `record_ref` and `sources_examined` need a letter or digit.
+
+`single-agent-has-team-fields` also rejects a verifier assessment or extracting stage on
+a single-agent review. Warnings: `claims-none-found`, `claim-count-differs-noted`, `claim-count-not-recorded` (a number in the claim text with no `claimed_population`), `claim-reproduced-refuted-open` (REFUTED verdict in an incomplete report); a
+REPRODUCED or FAILED claim with independent evidence counts as a target check for
+`completion-without-checks`. Evidence records go in the artifact named by
+`record_ref` or a `text` fence; a second `json` fence is rejected as
+`ledger-block-multiple`.
+
+`command_provenance` is self-declared (the checker cannot tell a `repo_tool` from a script the PR added), and another tool's evidence is not matched against the claim's scope kind. What the checker cannot detect: contradictory free text (claim text, observed result, notes and differences are not read), look-alike agent ids (compared after `strip()` and `casefold()` only), a run of our tool recorded under another tool name (it skips the record-field and scope-kind checks, but defects it shows still make the claim FAILED), a claim intake omitted (`none_found` cannot be told
+from a missed claim), and whether an evidence record is real. It does not open
+`record_ref`, recompute `record_sha256` or know the tool ran, so internally consistent
+invented evidence passes (re-reading saved evidence is a deferred follow-up). The
+orchestration runtime does not run these tools; the host agent does. Authorization to
+run them is prose-only until issue #7. Tests: `tests/test_check_qa_team_report.py` (one
+failing fixture per rule), `tests/test_check_claim_ledger.py` (schema shape, rule edges,
+fixture migration guard) and `tests/test_claim_ledger_end_to_end.py` (a real tool run in a
+synthetic repository mapped into a claim and accepted, then author-only evidence, an
+omitted run, a stale head, an altered count and other tampering rejected). Existing
+team completion fixtures were migrated to carry `claims_extraction`.
+
 ## Claim reproduction tools
 
 `tools/reproduce_claims.py` re-runs, offline and read-only, the low-cost checks an
@@ -351,5 +394,5 @@ tool really ran: the digest is not a signature, and nothing in this change makes
 orchestration runtime execute these tools. Tests build synthetic git repositories in
 temporary directories (fixed synthetic authors and dates, isolated git configuration),
 assert record contents and populations, and fail when git is missing. The ledger
-fields, report checker rules and role/skill changes that use these records are a
-follow-up change (issue #14).
+fields, report checker rules and role/skill changes that use these records are
+described under "Claim ledger and report checker rules" above (issue #14, second change).
