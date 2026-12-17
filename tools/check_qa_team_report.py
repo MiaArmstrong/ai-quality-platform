@@ -43,10 +43,20 @@ Claim ledger (issue #14, optional `validation_claims` and `claims_extraction`):
   Stale evidence is kept only as `stale_evidence`, and only under UNKNOWN.
 - A claimed count is compared only with the same category in the evidence (by_category, or the
   special keys total_found and validated); a mismatch or a category the run did not observe
-  needs `count_note` (then only the warning claim-count-differs-noted is raised).
-- Unsupported items, narrowed scope (--paths or unmatched globs) and attribute overrides must
-  be disclosed in reproduction.differences and cannot carry a plain SUPPORTED verdict. A
-  bounded_equivalent method always needs differences. A pr_supplied_script never backs
+  (both claim-count-mismatch) needs `count_note` (then only the warning claim-count-differs-noted
+  is raised).
+- Limits are structured: the checker derives unsupported_items, narrowed_scope (--paths or
+  unmatched globs), attribute_overrides, items_not_validated (items seen but not validated, or a
+  count claimed on external_not_fetched/unsupported) and manual_inspection from the evidence,
+  requires each in reproduction.limits and forbids a plain SUPPORTED verdict. `differences` is
+  free text and is not read, except that a bounded_equivalent method always needs it.
+- Exit-status meanings (0/1/2/3) apply only when the evidence tool is exactly
+  `tools/reproduce_claims.py md-links|md-tables|diff-check`; such evidence must carry every record
+  field, and a missing, misspelled or reworded tool name cannot skip that. Other tools may record any
+  integer exit status (REPRODUCED needs 0, FAILED non-zero); a manual inspection needs no tool fields.
+  All need an independent run, the target repository and revisions, a non-empty population and an
+  observed result. REPRODUCED or FAILED needs a method other than not_attempted, the scope kind must
+  match the subcommand, and an exit-1 run at the current head cannot be shown as any other disposition. A pr_supplied_script never backs
   REPRODUCED or FAILED.
 - Under a completion claim every BLOCKED, UNKNOWN or EXCLUDED claim id must appear as a whole
   token in outstanding_human_decisions (C1 does not match C10; ids may contain letters,
@@ -62,7 +72,8 @@ Not mechanically checkable (documented, not implemented):
   none_found from a missed claim.
 - Whether the evidence record is real: record_ref, record_sha256 and every evidence number are
   agent-written. The checker does not open the referenced artifact, does not re-run the tool
-  and does not know that the tool ran at all. Invented evidence that is internally consistent
+  and does not know that the tool ran at all. Contradictory free text, look-alike agent ids and a
+  run of our tool recorded under another tool name with a manual method are not detected. Invented evidence that is internally consistent
   passes. (Re-reading saved evidence files is deferred to a follow-up.)
 - Whether running the tools was authorised: authorization for running them is prose-only until
   issue #7 adds action adapters.

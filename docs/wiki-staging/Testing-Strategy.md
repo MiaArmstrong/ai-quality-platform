@@ -255,22 +255,25 @@ rule, so each fires after the schema passes:
 
 | Area | Rule ids |
 | --- | --- |
-| Independence | `claim-reproduced-author-only`, `claim-evidence-nontarget-kind` (mock or provider-only), `claim-author-script-executed` |
-| Binding | `claim-evidence-agent-mismatch`, `claim-evidence-repo-mismatch`, `claim-evidence-base-mismatch`, `claim-evidence-stale-head`, `claim-stale-evidence-not-unknown` |
-| Result | `claim-reproduced-exit-nonzero`, `claim-reproduced-empty-population`, `claim-reproduced-has-defects`, `claim-failed-evidence-inconsistent`, `claim-failed-without-triage`, `claim-exit-disposition-mismatch` |
-| Counts and scope | `claim-count-mismatch`, `claim-count-category-missing` (compared per category; a `count_note` downgrades both to the warning `claim-count-differs-noted`), `claim-equivalent-scope-undisclosed`, `claim-limits-undisclosed`, `claim-limits-plain-supported` |
+| Independence | `claim-reproduced-author-only`, `claim-evidence-nontarget-kind` (mock or provider-only), `claim-author-script-executed`, `claim-reproduced-not-attempted` |
+| Binding | `claim-evidence-agent-mismatch`, `claim-evidence-repo-mismatch`, `claim-evidence-base-mismatch`, `claim-evidence-stale-head` (any disposition: an old-head run belongs in `stale_evidence` under UNKNOWN), `claim-stale-evidence-not-unknown`, `claim-evidence-wrong-check` (scope kind must match the subcommand) |
+| Result | `claim-reproduced-exit-nonzero`, `claim-reproduced-empty-population`, `claim-reproduced-has-defects`, `claim-failed-evidence-inconsistent`, `claim-failed-without-triage`, `claim-failure-relabelled` (a failure of our tool at the current head must be FAILED), `claim-exit-disposition-mismatch` |
+| Evidence shape | `claim-evidence-record-incomplete` and `claim-evidence-tool-unrecognized` (evidence naming `tools/reproduce_claims.py md-links|md-tables|diff-check` exactly must carry every mapped field; a missing, misspelled or reworded tool name cannot skip them), `claim-unsupported-count-contradiction` |
+| Counts and limits | `claim-count-mismatch` (compared per category, including a category the run did not observe; a `count_note` downgrades it to the warning `claim-count-differs-noted`), `claim-equivalent-scope-undisclosed`, `claim-limits-undisclosed`, `claim-limits-plain-supported` |
 | Extraction | `claim-extraction-missing` (a `team_qa` completion claim needs `extracted` or `none_found`), `claim-extraction-inconsistent`, `claim-id-duplicate` |
 | Verifier | `claim-verifier-assessment-missing`, `claim-verifier-agent-mismatch`, `claim-verifier-not-distinct`, `claim-verifier-revision-mismatch`, `claim-reproduced-refuted-completion` |
 | Gaps | `claim-gap-not-listed` (each `BLOCKED`, `UNKNOWN` or `EXCLUDED` claim id must appear as a whole token in `outstanding_human_decisions` under a completion claim; `C1` does not match `C10`) |
 
+The exit-status meanings (0 clean, 1 defects, 2 prerequisite, 3 empty) apply to `tools/reproduce_claims.py` only: any integer exit status can be recorded for another tool (REPRODUCED needs 0, FAILED non-zero), and a manual inspection needs no tool fields, but both still need an independent run in the target repository at its revisions, a non-empty population and an observed result. `reproduction.limits` is a structured list (`unsupported_items`, `narrowed_scope`, `attribute_overrides`, `items_not_validated`, `manual_inspection`): the checker derives the limits from the evidence, requires each to be listed and forbids a plain SUPPORTED verdict when any applies. `differences` is free text for the reader and is not read (a bounded equivalent must have it). Claim ids need a digit; `reason`, `count_note`, `record_ref` and `sources_examined` need a letter or digit.
+
 `single-agent-has-team-fields` also rejects a verifier assessment or extracting stage on
-a single-agent review. Warnings: `claims-none-found`, `claim-count-differs-noted`; a
+a single-agent review. Warnings: `claims-none-found`, `claim-count-differs-noted`, `claim-count-not-recorded` (a number in the claim text with no `claimed_population`), `claim-reproduced-refuted-open` (REFUTED verdict in an incomplete report); a
 REPRODUCED or FAILED claim with independent evidence counts as a target check for
 `completion-without-checks`. Evidence records go in the artifact named by
 `record_ref` or a `text` fence; a second `json` fence is rejected as
 `ledger-block-multiple`.
 
-What the checker cannot detect: a claim intake omitted (`none_found` cannot be told
+What the checker cannot detect: contradictory free text (claim text, observed result, notes and differences are not read), look-alike agent ids (compared after `strip()` and `casefold()` only), a run of our tool recorded under another tool name with a manual method, a claim intake omitted (`none_found` cannot be told
 from a missed claim), and whether an evidence record is real. It does not open
 `record_ref`, recompute `record_sha256` or know the tool ran, so internally consistent
 invented evidence passes (re-reading saved evidence is a deferred follow-up). The
@@ -392,4 +395,4 @@ orchestration runtime execute these tools. Tests build synthetic git repositorie
 temporary directories (fixed synthetic authors and dates, isolated git configuration),
 assert record contents and populations, and fail when git is missing. The ledger
 fields, report checker rules and role/skill changes that use these records are
-described under "Claim ledger" below (issue #14, second change).
+described under "Claim ledger and report checker rules" above (issue #14, second change).
