@@ -39,8 +39,10 @@ this tool really ran. The tool cannot prove that, and the record's
 record means the checked population had no defects; it does not mean the PR is
 correct.
 
-Mapping from this record to the PR 2 stage-ledger `evidence` object (frozen here
-so the two PRs agree; the ledger itself is NOT part of this change):
+Mapping from this record to the stage-ledger `evidence` object (frozen in PR 1 and
+implemented by the optional `validation_claims` section of
+.agents/schemas/qa-team-report-ledger.v1.schema.json; the report checker
+tools/check_qa_team_report.py applies the claim-* rules to it):
   record.tool             -> evidence.tool
   record.tool_versions    -> evidence.tool_versions
   record.exit_status      -> evidence.exit_status

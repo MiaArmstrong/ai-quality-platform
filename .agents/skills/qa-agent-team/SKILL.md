@@ -815,6 +815,7 @@ List all six stages every time so an omitted stage cannot be silent. On the reje
 5. Target repository and base/head revisions.
 6. Checks executed: what ran, whether it ran against the target at the head revision, its execution kind, where its output can be found, and optionally its `result` (`pass`, `fail` or `error`). Record `result` whenever it is known: a check with no `result` is treated as unknown and creates no triage requirement.
 7. Outstanding human decisions.
+8. Optional claim ledger: `claims_extraction` and `validation_claims` (see Claim reproduction below).
 
 ### Rules
 
@@ -824,6 +825,17 @@ List all six stages every time so an omitted stage cannot be silent. On the reje
 * A plain single-agent review stays supported. Label it as a single-agent review (`report_kind: single_agent_review`), set `completion_claimed` to `false` (completion is defined over team stages, so the checker rejects a completion claim on a single-agent review), do not present it as a team QA run, and keep the claims label and target revisions.
 * Another agent's approval is not independent human approval. Outstanding human decisions stay listed.
 * Keep these rules generic. Do not branch on repository names.
+
+### Claim reproduction and the three-part report
+
+Author validation claims (links, table structure, whitespace, counts) are reproduced, not acknowledged. The claim ledger is optional in the schema and required in practice for a completion claim (`claims_extraction`, rule `claim-extraction-missing`).
+
+1. **Intake** extracts the claims (`qa-ticket-intake` step 9a).
+2. **Execute**: the Test Executor runs `python -I tools/reproduce_claims.py md-links|md-tables|diff-check --repository LABEL --base FULL_SHA --head FULL_SHA --json` from a trusted copy of the tool against the target, and records the result as printed: `REPRODUCED` only for exit 0 on a non-empty population with no defects; `FAILED` for exit 1 with defects (triage required); exit 2 is `BLOCKED` or `UNKNOWN`; exit 3 is `UNKNOWN`. Evidence is bound to the target repository, the full base and head and the executor's agent id (`claim-evidence-*`). If the head moves, the earlier run is kept only as `stale_evidence` under `UNKNOWN`. Evidence records go in the artifact named by `record_ref` or in a `text` fence, never a `json` fence.
+3. **Verify**: the Adversarial Verifier inspects the record and fills `verifier_assessment` with the commit it inspected. A `REPRODUCED` claim cannot keep a `REFUTED` or `INSUFFICIENT_EVIDENCE` verdict under a completion claim.
+4. **Report**: the final report has three separate parts. **Author-reported** (what the author said, never counted as verified), **Independently reproduced** (claims `REPRODUCED` or `FAILED` from an independent run, with the exact command and revisions) and **Gaps** (every `BLOCKED`, `UNKNOWN` or `EXCLUDED` claim with its reason). A completion claim may coexist with gaps only if each gap's claim id is listed as a whole token in `outstanding_human_decisions` (`claim-gap-not-listed`).
+
+Not mechanically checkable: a claim intake omitted, and whether the evidence record is real. The checker does not open `record_ref`, does not recompute `record_sha256` and does not know the tool ran. The orchestration runtime does not run these tools; the host agent does. Authorization to run them is prose-only until issue #7 adds action adapters, and PR-supplied scripts are never executed. A checker pass never proves the checks ran.
 
 ### Machine-checkable shape
 

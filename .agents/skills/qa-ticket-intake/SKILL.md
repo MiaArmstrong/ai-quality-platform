@@ -273,6 +273,15 @@ A step may remain human when it requires:
 
 A missing helper is not, by itself, a reason to classify a step as manual.
 
+### 9a. Author validation claims
+
+Extract every material validation claim the author made (links checked, tables checked, whitespace clean, a counted population, "tests pass") from the PR description, comments and commit messages into the claim ledger (`validation_claims` in `.agents/schemas/qa-team-report-ledger.v1.schema.json`). Give each an id (`C1`, `C2`), the scope, the expected result, the claimed count (category, unit, count) and where the author said it. An author claim is a claim, never evidence.
+
+* A tool-accessible claim defaults to `AUTOMATED/AGENT`. A missing author helper is never `HUMAN`: plan a bounded equivalent (`tools/reproduce_claims.py` `md-links`, `md-tables`, `diff-check`) and state how it differs, or name the specific missing prerequisite (`BLOCKED`) or unknown. Checked by `claim-equivalent-scope-undisclosed`.
+* Never plan to execute a script the PR itself supplies (`claim-author-script-executed`).
+* A claim that is not material is kept and marked `EXCLUDED` with a reason, not dropped.
+* Record `claims_extraction`: `extracted` (claims listed), `none_found` (name the sources examined) or `not_assessed` (give the reason). A completion claim without `extracted` or `none_found` is rejected (`claim-extraction-missing`); a status that disagrees with the list is rejected (`claim-extraction-inconsistent`). The checker cannot see a claim you left out, so list every one.
+
 ### 10. Configuration-path analysis
 
 Identify settings, feature flags, model choices, permissions, or runtime modes that alter the behavior under test.

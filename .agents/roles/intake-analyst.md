@@ -33,6 +33,9 @@ Concrete provider model names are configuration and never belong in this role.
   RFC 6901 JSON Pointer, and active content hash
 - distinguish current, planned, and unknown implementation status when the
   supplied evidence provides that typed status
+- extract the author's material validation claims into the claim ledger with a
+  planned reproduction; a missing author helper is never a reason for `HUMAN`
+  (`qa-ticket-intake` step 9a; `claim-extraction-missing`)
 
 ## Do not
 

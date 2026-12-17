@@ -38,8 +38,22 @@ ALL_RULE_IDS = {
     "skipped-stage-has-agent-fields", "ran-stage-has-reason",
     "single-agent-has-team-fields", "single-agent-completion-claim",
     "prose-completion-disagrees",
+    # claim ledger (issue #14)
+    "claim-id-duplicate", "claim-reproduced-author-only", "claim-evidence-nontarget-kind",
+    "claim-evidence-agent-mismatch", "claim-evidence-repo-mismatch", "claim-evidence-base-mismatch",
+    "claim-evidence-stale-head", "claim-stale-evidence-not-unknown", "claim-reproduced-exit-nonzero",
+    "claim-reproduced-empty-population", "claim-reproduced-has-defects",
+    "claim-failed-evidence-inconsistent", "claim-failed-without-triage",
+    "claim-exit-disposition-mismatch", "claim-count-mismatch", "claim-count-category-missing",
+    "claim-equivalent-scope-undisclosed", "claim-limits-undisclosed", "claim-limits-plain-supported",
+    "claim-author-script-executed", "claim-extraction-missing", "claim-extraction-inconsistent",
+    "claim-verifier-assessment-missing", "claim-verifier-agent-mismatch", "claim-verifier-not-distinct",
+    "claim-verifier-revision-mismatch", "claim-reproduced-refuted-completion", "claim-gap-not-listed",
 }
-ALL_WARNING_IDS = {"base-equals-head", "completion-without-checks", "ledger-not-at-end"}
+ALL_WARNING_IDS = {
+    "base-equals-head", "completion-without-checks", "ledger-not-at-end",
+    "claims-none-found", "claim-count-differs-noted",
+}
 
 
 def expected_ids(path: Path) -> set[str]:
@@ -101,11 +115,14 @@ class WarningTests(unittest.TestCase):
         self.assertEqual(ALL_WARNING_IDS, seen)
 
     def test_each_warning_comes_from_its_fixture(self):
-        for name, wid in (("base-equals-head", "base-equals-head"), ("docs-only", "completion-without-checks"),
-                          ("completion-no-target-checks", "completion-without-checks"),
-                          ("ledger-not-at-end", "ledger-not-at-end")):
+        for name, wids in (("base-equals-head", ["base-equals-head"]),
+                           ("docs-only", ["claims-none-found", "completion-without-checks"]),
+                           ("completion-no-target-checks", ["claims-none-found", "completion-without-checks"]),
+                           ("ledger-not-at-end", ["ledger-not-at-end"]),
+                           ("claim-count-differs-noted", ["claim-count-differs-noted"]),
+                           ("claim-category-missing-noted", ["claim-count-differs-noted"])):
             with self.subTest(name):
-                self.assertEqual([wid], checker.check_file(PASS_DIR / f"{name}.md").warning_ids)
+                self.assertEqual(wids, sorted(checker.check_file(PASS_DIR / f"{name}.md").warning_ids))
 
     def test_clean_reports_have_no_warnings(self):
         for name in ("complete-approved", "complete-rejected", "incomplete-honest", "single-agent-review"):
@@ -216,6 +233,18 @@ class RuleBoundaryTests(unittest.TestCase):
         fn(doc)
         return checker.check_ledger(doc).rule_ids
 
+    @staticmethod
+    def drop_claims(doc):
+        """These stage tests are about stages, not claim evidence (which is bound to the stage agents)."""
+        doc.pop("validation_claims")
+        doc["claims_extraction"] = {"status": "none_found", "sources_examined": ["synthetic PR description"], "extracted_by_stage": "intake"}
+
+    @staticmethod
+    def set_verifier(doc, agent_id):
+        """Change the verify stage's agent and keep the claim assessment bound to it (claim-verifier-agent-mismatch)."""
+        doc["stages"]["verify"]["agent_id"] = agent_id
+        doc["validation_claims"][0]["verifier_assessment"]["agent_id"] = agent_id
+
     def test_rejected_signoff_with_skipped_closeout_is_complete(self):
         def fn(d):
             d["stages"]["qa_signoff"]["signoff_outcome"] = "rejected"
@@ -235,6 +264,7 @@ class RuleBoundaryTests(unittest.TestCase):
 
     def test_incomplete_report_may_have_blocked_required_stage(self):
         def fn(d):
+            self.drop_claims(d)
             d["completion_claimed"] = False
             d["stages"]["execute"] = {"disposition": "BLOCKED", "reason": "no sandbox"}
             d["distinct_verifier_claimed"] = False
@@ -242,6 +272,7 @@ class RuleBoundaryTests(unittest.TestCase):
 
     def test_distinct_verifier_claim_without_executor_run_rejected(self):
         def fn(d):
+            self.drop_claims(d)
             d["completion_claimed"] = False
             d["stages"]["execute"] = {"disposition": "BLOCKED", "reason": "no sandbox"}
         self.assertEqual(["verifier-not-run"], self.ids(fn))
@@ -254,7 +285,8 @@ class RuleBoundaryTests(unittest.TestCase):
         self.assertEqual(["completion-signoff-not-human"], self.ids(lambda d: d["stages"].update(qa_signoff=agent)))
 
     def test_agent_ids_compare_after_strip_and_casefold(self):
-        self.assertEqual(["verifier-same-agent"], self.ids(lambda d: d["stages"]["verify"].update(agent_id="\tAgent-B ")))
+        # the claim assessment follows the verify stage, so the claim is also assessed by its own executor
+        self.assertEqual({"verifier-same-agent", "claim-verifier-not-distinct"}, set(self.ids(lambda d: self.set_verifier(d, "\tAgent-B "))))
 
     def test_check_with_no_result_creates_no_triage_requirement(self):
         def fn(d):
@@ -273,6 +305,7 @@ class RuleBoundaryTests(unittest.TestCase):
 
     def test_mock_verifier_without_any_claim_is_not_rejected(self):
         def fn(d):
+            self.drop_claims(d)
             d["completion_claimed"] = False
             d["distinct_verifier_claimed"] = False
             d["stages"]["verify"]["agent_id"] = d["stages"]["execute"]["agent_id"]
@@ -282,10 +315,12 @@ class RuleBoundaryTests(unittest.TestCase):
     def test_all_violations_are_listed_not_just_first(self):
         def fn(d):
             d["stages"]["intake"] = {"disposition": "BLOCKED", "reason": "x"}
-            d["stages"]["verify"]["agent_id"] = "agent-b"
+            self.set_verifier(d, "agent-b")
             d["checks"][0].pop("ran_in")
         self.assertEqual(
-            {"completion-stage-not-run", "verifier-same-agent", "target-executed-without-ran-in"}, set(self.ids(fn))
+            {"completion-stage-not-run", "verifier-same-agent", "target-executed-without-ran-in",
+             "claim-verifier-not-distinct"},
+            set(self.ids(fn)),
         )
 
 
@@ -310,7 +345,9 @@ class CliTests(unittest.TestCase):
         self.assertEqual(["target-mismatch"], [v["rule_id"] for v in payload["violations"]])
         code, out, _ = run_cli(str(PASS_DIR / "docs-only.md"), "--json")
         self.assertEqual(0, code)
-        self.assertEqual(["completion-without-checks"], [w["rule_id"] for w in json.loads(out)["warnings"]])
+        self.assertEqual(
+            ["claims-none-found", "completion-without-checks"], sorted(w["rule_id"] for w in json.loads(out)["warnings"])
+        )
 
     def test_warnings_do_not_change_exit_code(self):
         self.assertEqual(0, run_cli(str(PASS_DIR / "base-equals-head.md"))[0])
