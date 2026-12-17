@@ -53,7 +53,7 @@ Claim ledger (issue #14, optional `validation_claims` and `claims_extraction`):
 - Exit-status meanings (0/1/2/3) apply only when the evidence tool is exactly
   `tools/reproduce_claims.py md-links|md-tables|diff-check`; such evidence must carry every record
   field, and a missing, misspelled or reworded tool name cannot skip that. Other tools may record any
-  integer exit status (REPRODUCED needs 0, FAILED non-zero); a manual inspection needs no tool fields.
+  integer exit status (REPRODUCED needs a recorded 0, FAILED non-zero); a manual inspection needs no tool fields.
   All need an independent run, the target repository and revisions, a non-empty population and an
   observed result. REPRODUCED or FAILED needs a method other than not_attempted, the scope kind must
   match the subcommand, and an exit-1 run at the current head cannot be shown as any other disposition. A pr_supplied_script never backs
@@ -577,11 +577,15 @@ def rule_claim_stale_evidence_not_unknown(ledger):
 
 
 def rule_claim_reproduced_exit_nonzero(ledger):
-    return [
-        Finding("claim-reproduced-exit-nonzero", f"claim {c['id']} is REPRODUCED but the tool exit status was {_evidence(c)['exit_status']}, not 0")
-        for c in _backing_independent(ledger)
-        if c["disposition"] == "REPRODUCED" and _evidence(c).get("exit_status") not in (None, 0)
-    ]
+    """REPRODUCED needs a recorded exit status of 0, except for a manual inspection (no command ran).
+    A missing status from tools/reproduce_claims.py is claim-evidence-record-incomplete instead."""
+    out = []
+    for c in _backing_independent(ledger):
+        status = _evidence(c).get("exit_status")
+        if c["disposition"] != "REPRODUCED" or status == 0 or _manual(c) or (status is None and _subcommand(c)):
+            continue
+        out.append(Finding("claim-reproduced-exit-nonzero", f"claim {c['id']} is REPRODUCED but the recorded exit status is {status!r}, not 0"))
+    return out
 
 
 def rule_claim_reproduced_empty_population(ledger):

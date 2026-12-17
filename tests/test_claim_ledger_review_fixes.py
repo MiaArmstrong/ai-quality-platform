@@ -187,6 +187,12 @@ class B6OtherToolsAndDodges(unittest.TestCase):
         self.assertEqual([], ids(lambda d: self.other_tool(d, 0, "REPRODUCED")))
         self.assertEqual(["claim-failed-evidence-inconsistent"], ids(lambda d: self.other_tool(d, 0, "FAILED")))
 
+    def test_another_tools_reproduction_needs_a_recorded_exit_status(self):
+        def no_status(d):
+            self.other_tool(d, 0, "REPRODUCED")
+            claim(d)["evidence"].pop("exit_status")
+        self.assertEqual(["claim-reproduced-exit-nonzero"], ids(no_status))
+
     def test_other_tool_exit_2_and_3_have_no_special_meaning(self):
         self.assertEqual([], ids(lambda d: self.other_tool(d, 3, "FAILED")))  # exit 3 is a plain failure for another tool, not UNKNOWN-only
 
