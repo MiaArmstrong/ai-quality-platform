@@ -1,6 +1,7 @@
 # Author validation claim reproduction
 
-**Status:** working  
+**Status:** working
+
 **Last reviewed:** 2026-12-16
 
 Author claims ("42 links checked", "table structure checked", "`git diff --check`
