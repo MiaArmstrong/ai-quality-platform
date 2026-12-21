@@ -214,6 +214,9 @@ class DecisionTests(unittest.TestCase):
         # a proposal after the settling confirmation is pending again
         m = self.precision(settled + [decision(outcome="INVALID", outcome_status="PROPOSED")])
         self.assertEqual(m["pending_proposals_on_confirmed"], 1)
+        # only a CONFIRMED decision settles proposals; a later proposal does not clear an earlier one
+        m = self.precision(settled + [decision(outcome="INVALID", outcome_status="PROPOSED"), decision(outcome="UNKNOWN", outcome_status="PROPOSED")])
+        self.assertEqual(m["pending_proposals_on_confirmed"], 2)
 
     def test_confirmed_after_confirmed_wins(self):
         m = self.precision([finding(), decision(outcome="INVALID")])
