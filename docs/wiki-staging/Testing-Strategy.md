@@ -149,7 +149,8 @@ Whether a reviewer's findings were real is recorded in an append-only ledger,
   counts, and later PROPOSED decisions are pending only. Otherwise the latest
   decision counts, or the finding's own outcome if there are no decisions. A
   PROPOSED decision after a confirmed outcome is valid but does not change the
-  metrics; the report lists it as a pending proposal. Reason: agents propose, humans decide (AGENTS.md section
+  metrics; the report lists it as a pending proposal until a later CONFIRMED
+  decision settles it. Reason: agents propose, humans decide (AGENTS.md section
   5); a proposal must never undo a human-confirmed judgment. "Latest" is decided by
   line order in the file, not by `decided_at`.
 - `escaped_defect`: a defect found after merge, with `introduced_by_pr` (null when
@@ -191,7 +192,9 @@ Backfill (issue #45): the ledger was seeded with two complete review sets, all
 `PROPOSED` by `claude-orchestrator`. The owner then confirmed every proposed outcome
 unchanged (including the #39 same-tier repair finding staying deferred to #41),
 through appended `CONFIRMED` `decision` records. A documentation-only finding (the
-PR description being out of date) counts toward precision like any other.
+PR description being out of date) counts toward precision like any other. The two
+findings deferred to #38 and #40 were later proposed `VALID_FIXED` when those issues
+were fixed (PRs #53 and #56); the owner confirmed both on 2026-12-21.
 
 - Included: all 16 Codex inline findings on PRs #36, #39 and #49 (outcomes proposed
   from thread state, replies, fixing commits and follow-up issues #38, #40, #41),

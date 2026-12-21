@@ -18,7 +18,8 @@ Metric definitions
 - Outcome and status are the EFFECTIVE ones (see review_ledger.effective_findings):
   the latest CONFIRMED decision, else the latest decision, else the finding's own;
   "latest" is line order. A PROPOSED decision after a confirmed outcome never changes
-  the metrics; it is counted as a pending proposal. Decisions never edit earlier lines.
+  the metrics; it is counted as a pending proposal until a later CONFIRMED decision
+  settles it. Decisions never edit earlier lines.
 - escaped defects are counted from escaped_defect records (not per reviewer).
 
 Exit codes: 0 report produced (including empty ledger), 1 ledger invalid.

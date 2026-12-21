@@ -205,6 +205,19 @@ class DecisionTests(unittest.TestCase):
         text = review_metrics.render_text(metrics_for(LedgerFile(self, lines).path))
         self.assertIn("pending proposals on already-confirmed findings (not counted): 1", text)
 
+    def test_later_confirmed_decision_settles_pending_proposals(self):
+        proposal = decision(outcome="VALID_DEFERRED", outcome_status="PROPOSED", deferred_issue="#9")
+        settled = [finding(), proposal, decision(decided_at="2026-01-08T00:00:00Z")]
+        m = self.precision(settled)
+        self.assertEqual((m["pending_proposals_on_confirmed"], m["outcomes"]["VALID_FIXED"]), (0, 1))
+        self.assertNotIn("pending proposals", review_metrics.render_text(metrics_for(LedgerFile(self, settled).path)))
+        # a proposal after the settling confirmation is pending again
+        m = self.precision(settled + [decision(outcome="INVALID", outcome_status="PROPOSED")])
+        self.assertEqual(m["pending_proposals_on_confirmed"], 1)
+        # only a CONFIRMED decision settles proposals; a later proposal does not clear an earlier one
+        m = self.precision(settled + [decision(outcome="INVALID", outcome_status="PROPOSED"), decision(outcome="UNKNOWN", outcome_status="PROPOSED")])
+        self.assertEqual(m["pending_proposals_on_confirmed"], 2)
+
     def test_confirmed_after_confirmed_wins(self):
         m = self.precision([finding(), decision(outcome="INVALID")])
         self.assertEqual((m["outcomes"]["INVALID"], m["outcomes"]["VALID_FIXED"]), (1, 0))
