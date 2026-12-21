@@ -51,8 +51,8 @@ def effective_findings(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     decision; otherwise the finding's own outcome. A finding written CONFIRMED counts
     as confirmed. Once confirmed, only a later CONFIRMED decision changes it. A
     PROPOSED decision arriving after a confirmed outcome does not change it and is
-    kept in the finding's `pending_proposals` list. Line order, not decided_at,
-    decides "latest".
+    kept in the finding's `pending_proposals` list until a later CONFIRMED decision
+    settles it. Line order, not decided_at, decides "latest".
     """
     findings = {
         r["finding_ref"]: dict(r, pending_proposals=[], _link_line=r.get("_line"))
@@ -65,6 +65,8 @@ def effective_findings(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if record["outcome_status"] != "CONFIRMED" and target["outcome_status"] == "CONFIRMED":
             target["pending_proposals"].append(record)
             continue
+        if record["outcome_status"] == "CONFIRMED":
+            target["pending_proposals"] = []  # a human decision settles every earlier proposal
         target["outcome"] = record["outcome"]
         target["outcome_status"] = record["outcome_status"]
         for key in ("deferred_issue", "duplicate_of"):
