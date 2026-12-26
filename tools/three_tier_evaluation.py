@@ -1184,13 +1184,27 @@ def apply_gate_disposition_migration(path: Path, *, approval_reference: str, hum
         connection.close()
 
 
+CAMPAIGN_DB_MISSING_MESSAGE = "campaign database not found: --campaign-db must point to an existing campaign database"
+
+
 class CampaignCoordinator:
     """Persistent call reservations kept outside temporary per-run databases."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, must_exist: bool = False):
         self.path = Path(path)
-        existing = self.path.exists() and self.path.stat().st_size > 0
-        self.connection = sqlite3.connect(self.path)
+        if must_exist:
+            # mode=rw never creates a file, so a missing path (or missing parent directory) fails at open time, not via a racy exists() check.
+            try:
+                self.connection = sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True)
+            except sqlite3.OperationalError:
+                raise CampaignBudgetExceeded(CAMPAIGN_DB_MISSING_MESSAGE) from None
+            if self.path.stat().st_size == 0:  # an empty file is not a campaign database; opening it read-write wrote nothing
+                self.connection.close()
+                raise CampaignBudgetExceeded(CAMPAIGN_DB_MISSING_MESSAGE)
+            existing = True
+        else:
+            existing = self.path.exists() and self.path.stat().st_size > 0
+            self.connection = sqlite3.connect(self.path)
         self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA foreign_keys=ON")
         if existing:
@@ -2535,7 +2549,7 @@ DISPATCHING_MODES = frozenset({"run", "run_recovery"})
 STATE_WRITING_MODES = frozenset({
     "apply_recovery_migration", "apply_recovery_limits_migration", "apply_recovery_authorization_migration",
     "apply_gate_disposition_migration", "record_gate_disposition", "revoke_recovery_authorization", "record_reconciliation",
-    "gate_disposition_binding",  # does not modify an existing database, but CampaignCoordinator creates one when the path is missing
+    # gate_disposition_binding is deliberately absent: it only reads, and with must_exist=True it can no longer create a database.
 })
 
 
@@ -2624,7 +2638,7 @@ def run_mode(args: argparse.Namespace) -> int:
     if args.gate_disposition_binding:
         if args.campaign_db is None or not args.campaign_run_key:
             raise SystemExit("gate disposition binding requires --campaign-db and --campaign-run-key")
-        coordinator = CampaignCoordinator(args.campaign_db)
+        coordinator = CampaignCoordinator(args.campaign_db, must_exist=True)
         try:
             print(json.dumps({"gate_disposition_binding": coordinator.gate_disposition_binding(args.campaign_run_key), "effective_gate_state": coordinator.effective_gate_state(args.campaign_run_key)}, indent=2, sort_keys=True))
         finally:
@@ -2636,7 +2650,7 @@ def run_mode(args: argparse.Namespace) -> int:
         disposition = CampaignGateDisposition.from_environment(os.environ)
         if disposition is None:
             raise SystemExit(f"recording gate disposition requires {GATE_DISPOSITION_ENV}")
-        coordinator = CampaignCoordinator(args.campaign_db)
+        coordinator = CampaignCoordinator(args.campaign_db, must_exist=True)
         try:
             coordinator.record_gate_disposition(disposition)
             print(json.dumps({"effective_gate_state": coordinator.effective_gate_state(disposition.campaign_run_key)}, indent=2, sort_keys=True))
@@ -2659,7 +2673,7 @@ def run_mode(args: argparse.Namespace) -> int:
         reference = args.revocation_reference or args.revocation_reason
         if not all(required) or not reference:
             raise SystemExit("revocation requires --campaign-db, --authorization-id, --human-actor, --revocation-timestamp, and --revocation-reference or --revocation-reason")
-        coordinator = CampaignCoordinator(args.campaign_db)
+        coordinator = CampaignCoordinator(args.campaign_db, must_exist=True)
         try:
             coordinator.revoke_execution_authorization(args.authorization_id, actor=args.human_actor, reference_or_reason=reference, occurred_at=args.revocation_timestamp)
             print(json.dumps({"authorization_id": args.authorization_id, "status": "REVOKED"}, sort_keys=True))
@@ -2694,7 +2708,7 @@ def run_mode(args: argparse.Namespace) -> int:
         authorization = RecoveryAuthorization.from_environment(os.environ)
         if authorization is None:
             raise SystemExit(f"recording reconciliation requires {RECOVERY_AUTHORIZATION_ENV}")
-        coordinator = CampaignCoordinator(args.campaign_db)
+        coordinator = CampaignCoordinator(args.campaign_db, must_exist=True)
         try:
             coordinator.record_reconciliation(authorization)
             print(json.dumps({"recovery": coordinator.recovery_summary()}, indent=2, sort_keys=True))
