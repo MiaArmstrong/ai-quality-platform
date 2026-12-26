@@ -146,9 +146,11 @@ depends on the command: `--run` and `--run-recovery` warn that the database may
 hold an unresolved dispatched attempt and to run `--preflight-only` before
 retrying; the state-writing commands (the `--apply-*` migrations,
 `--record-gate-disposition`, `--revoke-recovery-authorization`,
-`--record-reconciliation`, and `--gate-disposition-binding`, which does not modify an existing campaign database but creates one if the path is missing) note that the command makes no provider call and to
+and `--record-reconciliation`) note that the command makes no provider call and to
 run `--preflight-only` to inspect campaign state; the dry-run
-commands (which open an existing database read-only with `?mode=ro`; the recovery binding preview opens none) and `--preflight-only` itself add no note.
+commands (which open an existing database read-only with `?mode=ro`; the recovery binding preview opens none), the read-only `--gate-disposition-binding`, and `--preflight-only` itself add no note.
+
+`--gate-disposition-binding`, `--record-gate-disposition`, `--revoke-recovery-authorization`, and `--record-reconciliation` only make sense against an existing campaign database, so they open it with `CampaignCoordinator(..., must_exist=True)`: SQLite read-write mode (`?mode=rw`), which never creates a file. A missing `--campaign-db` path, a missing parent directory, or an existing zero-byte file is refused with `campaign database not found: --campaign-db must point to an existing campaign database` (no path is printed), exits non-zero, and leaves the filesystem unchanged. A path that exists but cannot be opened read-write (a directory, denied permissions, or a UNC/network path, which the `file:` URI form does not support) is refused with a separate `campaign database could not be opened` message instead. `--run` and `--run-recovery` still use the default constructor, which creates a new campaign database at a missing path.
 
 The first authorized campaign dispatch ended with a connection error after its
 Sol reservation was durably marked `DISPATCHED`. Provider receipt and cost are

@@ -151,7 +151,7 @@ class SubcommandDatabaseErrorTests(unittest.TestCase):
         for mode, message in self.each_point(lambda: sqlite3.OperationalError("database is locked")):
             with self.subTest(mode=mode):
                 self.assertNotIn(HINT_DISPATCH, message)  # no subcommand other than --run/--run-recovery dispatches a provider call
-                if mode.startswith("apply_") or mode in {"record_gate_disposition", "revoke_recovery_authorization", "record_reconciliation", "gate_disposition_binding"}:
+                if mode.startswith("apply_") or mode in {"record_gate_disposition", "revoke_recovery_authorization", "record_reconciliation"}:
                     self.assertIn(HINT_STATE_WRITE, message)
                     self.assertIn("--preflight-only", message)
                 else:
