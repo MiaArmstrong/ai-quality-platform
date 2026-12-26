@@ -6,7 +6,9 @@ as well as the exit message.
 
 from __future__ import annotations
 
+import ast
 import contextlib
+import sqlite3
 import io
 import sys
 import tempfile
@@ -71,6 +73,38 @@ class MustExistTests(unittest.TestCase):
                 self.assertTrue(db.exists())
                 self.assertEqual(b"", db.read_bytes(), "the empty file must not gain a schema")
                 self.assertEqual(["empty.sqlite"], [p.name for p in Path(directory).iterdir()], "no journal or sibling file")
+
+    def test_existing_but_unopenable_path_is_not_reported_as_missing(self):
+        # Verifier A1: an existing path SQLite cannot open (a directory here; denied ACLs and UNC paths behave the same)
+        for flag in COMMANDS:
+            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as tmp:
+                db = Path(tmp) / "campaign.sqlite"
+                db.mkdir()
+                message = self.run_main(flag, db)
+                self.assertEqual(tool.CAMPAIGN_DB_UNOPENABLE_MESSAGE, message)
+                self.assertNotIn(str(db), message)
+                self.assertEqual([], list(db.iterdir()), "nothing may be created inside the directory")
+        with tempfile.TemporaryDirectory() as tmp:  # an existing file whose read-write open fails
+            db = Path(tmp) / "campaign.sqlite"
+            db.write_bytes(b"x")
+            with patch.object(tool.sqlite3, "connect", side_effect=sqlite3.OperationalError("unable to open database file")):
+                with self.assertRaises(tool.CampaignBudgetExceeded) as caught:
+                    tool.CampaignCoordinator(db, must_exist=True)
+            self.assertEqual(tool.CAMPAIGN_DB_UNOPENABLE_MESSAGE, str(caught.exception))
+            self.assertEqual(b"x", db.read_bytes())
+
+    def test_every_campaign_db_open_in_run_mode_requires_existence(self):
+        # Verifier A2: a new subcommand that opens --campaign-db must not silently create it, and COMMANDS must list it
+        tree = ast.parse(Path(tool.__file__).read_text(encoding="utf-8"))
+        run_mode = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_mode")
+        calls = [n for n in ast.walk(run_mode) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "CampaignCoordinator"]
+        self.assertTrue(calls, "run_mode must open the campaign database somewhere")
+        for call in calls:
+            with self.subTest(line=call.lineno):
+                must_exist = [k for k in call.keywords if k.arg == "must_exist"]
+                self.assertTrue(must_exist and isinstance(must_exist[0].value, ast.Constant) and must_exist[0].value.value is True,
+                                f"CampaignCoordinator(...) at line {call.lineno} in run_mode must pass must_exist=True")
+        self.assertEqual(len(COMMANDS), len(calls), "every state-requiring command opened in run_mode must be listed in COMMANDS")
 
     def test_refusal_message_does_not_leak_the_path(self):
         with tempfile.TemporaryDirectory(prefix=SECRET_DIR) as directory:

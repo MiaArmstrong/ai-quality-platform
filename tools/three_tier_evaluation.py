@@ -1185,6 +1185,7 @@ def apply_gate_disposition_migration(path: Path, *, approval_reference: str, hum
 
 
 CAMPAIGN_DB_MISSING_MESSAGE = "campaign database not found: --campaign-db must point to an existing campaign database"
+CAMPAIGN_DB_UNOPENABLE_MESSAGE = "campaign database could not be opened: --campaign-db exists but SQLite cannot open it read-write (check that it is a file, its permissions, and that it is not on a UNC/network path)"
 
 
 class CampaignCoordinator:
@@ -1197,7 +1198,8 @@ class CampaignCoordinator:
             try:
                 self.connection = sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True)
             except sqlite3.OperationalError:
-                raise CampaignBudgetExceeded(CAMPAIGN_DB_MISSING_MESSAGE) from None
+                # a path that exists but cannot be opened (a directory, denied permissions, a UNC path) is not "not found"
+                raise CampaignBudgetExceeded(CAMPAIGN_DB_UNOPENABLE_MESSAGE if self.path.exists() else CAMPAIGN_DB_MISSING_MESSAGE) from None
             if self.path.stat().st_size == 0:  # an empty file is not a campaign database; opening it read-write wrote nothing
                 self.connection.close()
                 raise CampaignBudgetExceeded(CAMPAIGN_DB_MISSING_MESSAGE)
