@@ -9,8 +9,8 @@ Rules (fail closed; every one has a guard test):
 - Applicability comes from the frozen MATRIX, never from the adapter. An adapter
   "not_applicable" where the matrix says the case is scored is a tool_error.
 - "Flagged" is decided by the per-tool flag list (a) for every case, controls
-  included. The scorer re-derives it from the signals; a verdict whose status
-  disagrees with that derivation is a tool_error. Attribution (list (b), per
+  included. The scorer re-derives it from the signals; a verdict whose self-declared status
+  disagrees is counted and the derived status is used. Attribution (list (b), per
   category, or locator overlap with the key's claim span / line range) decides
   only whether a flag on a seeded case counts toward recall. A locator is a
   claim span or a line range, never a whole file.
@@ -21,6 +21,8 @@ Rules (fail closed; every one has a guard test):
 - Every rate carries its denominator and a 95% Wilson interval. n < 10 is
   "underpowered". No rate is printed for an empty denominator, and no headline
   for a cell with 0 applicable controls.
+- the adapter's self-declared status is never trusted: it is derived from the signals and list (a);
+  disagreements are counted and shown. Locators are bounded (MAX_LOCATOR_*), so no whole file attributes.
 - scoring refuses a run whose manifest does not match the hashes of what is
   being scored, or that lacks the owner-review record.
 """
@@ -29,7 +31,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from dataclasses import asdict, dataclass, field
+from datetime import date as _date
 from typing import Any, Mapping
 
 Z = 1.96
@@ -38,7 +42,14 @@ UNRELIABLE_ERROR_SHARE = 0.10  # strictly more than this share of errors => unre
 
 STATUSES = ("flagged", "not_flagged", "tool_error", "not_applicable")
 APPLICABILITY = ("applicable", "scope_na", "input_na", "not_extractable")
-THRESHOLDS = {"underpowered_below": UNDERPOWERED_BELOW, "unreliable_error_share": UNRELIABLE_ERROR_SHARE}
+MAX_LOCATOR_SPAN = 2000  # characters; a wider "span" is a whole-file claim, not a claim span (PR 2 may tighten)
+MAX_LOCATOR_LINES = 200  # lines; same for a line range
+THRESHOLDS = {
+    "underpowered_below": UNDERPOWERED_BELOW, "unreliable_error_share": UNRELIABLE_ERROR_SHARE,
+    "max_locator_span": MAX_LOCATOR_SPAN, "max_locator_lines": MAX_LOCATOR_LINES,
+}
+_HASH_RE = re.compile(r"[0-9a-f]{64}")
+_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 class ScoringError(ValueError):
@@ -164,7 +175,9 @@ def _interval(locator: Any) -> tuple[str, str, int, int] | None:
         if (isinstance(value, (list, tuple)) and len(value) == 2
                 and all(isinstance(v, int) and not isinstance(v, bool) for v in value)):
             lo, hi = value
-            if lo < hi if kind == "span" else lo <= hi:
+            ok = (0 <= lo < hi and hi - lo <= MAX_LOCATOR_SPAN) if kind == "span" else (
+                1 <= lo <= hi and hi - lo + 1 <= MAX_LOCATOR_LINES)
+            if ok:
                 return locator["form"], kind, lo, hi
         return None
     return None
@@ -206,14 +219,32 @@ def verify_manifest(manifest: Mapping[str, Any], actual_hashes: Mapping[str, str
     if set(declared) != set(actual_hashes):
         raise ScoringError(f"manifest hash keys differ: {sorted(set(declared) ^ set(actual_hashes))}")
     for key, value in actual_hashes.items():
+        if not _is_hash(declared[key]) or not _is_hash(value):
+            raise ScoringError(f"manifest hash for {key} is not a 64-char lowercase hex digest")
         if declared[key] != value:
             raise ScoringError(f"manifest hash mismatch for {key}")
-    if manifest.get("thresholds") != THRESHOLDS:
+    thresholds = manifest.get("thresholds")
+    if (not isinstance(thresholds, Mapping) or set(thresholds) != set(THRESHOLDS)
+            or any(type(thresholds[k]) is not type(v) or thresholds[k] != v for k, v in THRESHOLDS.items())):
         raise ScoringError("manifest thresholds do not match the scorer")
     review = manifest.get("owner_review")
-    if (not isinstance(review, Mapping) or review.get("reviewer") != "owner" or not review.get("date")
+    if (not isinstance(review, Mapping) or review.get("reviewer") != "owner" or not _is_date(review.get("date"))
             or "corpus" not in declared or review.get("corpus_hash") != declared["corpus"]):
         raise ScoringError("freeze refused: owner-review record missing or not bound to the corpus hash")
+
+
+def _is_hash(value: Any) -> bool:
+    return isinstance(value, str) and _HASH_RE.fullmatch(value) is not None
+
+
+def _is_date(value: Any) -> bool:
+    if not isinstance(value, str) or _DATE_RE.fullmatch(value) is None:
+        return False
+    try:
+        _date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
 
 
 # --- Scoring -----------------------------------------------------------------------------
@@ -249,15 +280,19 @@ def classify(verdict: Verdict | None, cfg: ToolConfig) -> str:
         return "tool_error"
     if not all(isinstance(s, Signal) and isinstance(s.rule, str) for s in verdict.signals):
         return "tool_error"
-    derived = any(s.rule in cfg.flag_rules for s in verdict.signals)
-    if (verdict.status == "flagged") != derived:
-        return "tool_error"
-    return verdict.status
+    # The status is derived from the signals and list (a); the adapter's own status is never trusted.
+    return "flagged" if any(s.rule in cfg.flag_rules for s in verdict.signals) else "not_flagged"
+
+
+def disagrees(verdict: Verdict | None, outcome: str) -> bool:
+    """True when a scored verdict's self-declared status differs from the derived one (shown, not hidden)."""
+    return outcome in ("flagged", "not_flagged") and verdict is not None and verdict.status != outcome
 
 
 def _attributed(case: Case, verdict: Verdict, cfg: ToolConfig) -> bool:
     cat_rules = cfg.attribution_rules.get(case.category, frozenset())
-    return any(s.rule in cat_rules or locators_overlap(s.locator, case.locator) for s in verdict.signals)
+    return any(s.rule in cat_rules or locators_overlap(s.locator, case.locator)
+               for s in verdict.signals if s.rule in cfg.flag_rules)
 
 
 @dataclass
@@ -270,6 +305,7 @@ class Counts:
     not_extractable: int = 0
     unattributed: list[str] = field(default_factory=list)
     scope_na_raw_flags: int = 0
+    status_disagreement: int = 0
 
     def unreliable(self) -> bool:
         total = self.n + self.errors
@@ -294,6 +330,7 @@ def _count_seeded(cases, matrix_row, verdicts, cfg) -> Counts:
                 c.errors += 1
                 continue
             c.n += 1
+            c.status_disagreement += disagrees(verdict, outcome)
             if outcome == "flagged":
                 if _attributed(case, verdict, cfg):
                     c.k += 1
@@ -313,6 +350,7 @@ def _count_controls(cases, matrix_row, verdicts, cfg) -> Counts:
             c.errors += 1
             continue
         c.n += 1
+        c.status_disagreement += disagrees(verdicts.get(case.case_id), outcome)
         c.k += outcome == "flagged"
     return c
 
@@ -365,6 +403,8 @@ def score_run(cases: list[Case], matrix: Mapping[str, Mapping[str, str]], tools:
               external_hashes: Mapping[str, str]) -> list[dict[str, Any]]:
     """Score every tool. Refuses unless `manifest` matches the scored inputs (hashes derived here for
     the key, matrix and lists, plus `external_hashes` for corpus-level files) and has an owner review."""
+    if not tools or not any(c.seeded for c in cases) or all(c.seeded for c in cases):
+        raise ScoringError("refusing to score: need at least one tool, one seeded case and one control")
     _validate(cases, matrix, tools)
     derived = _derived_hashes(cases, matrix, tools)
     overlap = set(derived) & set(external_hashes)
@@ -384,7 +424,8 @@ def render_report(results: list[dict[str, Any]]) -> str:
         if r["no_rates"]:
             note = " UNRELIABLE (all applicable cases are tool errors)" if r["all_error"] else ""
             out.append(f"no rates: no applicable cases{note}")
-        out.append(f"FP (pooled controls): {fp.text()}; N/A input {fc.na_input}; tool errors {fc.errors}")
+        out.append(f"FP (pooled controls): {fp.text()}; N/A input {fc.na_input}; tool errors {fc.errors}; "
+                   f"status disagreements {fc.status_disagreement}")
         for ctype, row in r["fp_by_control_type"].items():
             out.append(f"  FP control type {ctype}: {row['fp'].text()}")
         for name, cell in r["cells"].items():
@@ -393,7 +434,7 @@ def render_report(results: list[dict[str, Any]]) -> str:
                 f"[{name}] recall {cell['recall'].text()}; with not-extractable as misses "
                 f"{cell['recall_not_extractable_as_miss'].text()}; N/A input {c.na_input}, scope {c.na_scope} "
                 f"(raw flags {c.scope_na_raw_flags}); not extractable {c.not_extractable}; tool errors {c.errors}; "
-                f"unattributed flags {len(c.unattributed)}" + (" UNRELIABLE" if cell["unreliable"] else "")
+                f"unattributed flags {len(c.unattributed)}; status disagreements {c.status_disagreement}" + (" UNRELIABLE" if cell["unreliable"] else "")
             )
             out.append("  headline: " + (cell["headline"] or f"none ({cell['headline_refused']})"))
     return "\n".join(out) + "\n"

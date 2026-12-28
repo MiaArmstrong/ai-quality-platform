@@ -13,6 +13,7 @@ import unittest
 from tools import eval_scoring as es
 from tools.eval_scoring import Case, Signal, ToolConfig, Verdict
 
+CORPUS_HASH = "a" * 64
 SPAN = {"form": "final_message.txt", "span": [10, 40]}
 OTHER_SPAN = {"form": "final_message.txt", "span": [100, 120]}
 LINES = {"form": "ledger.json", "lines": [5, 9]}
@@ -70,11 +71,11 @@ def run(policy, matrix=None, cases=CASES, cfg=CFG, adapter=None, drop=()):
 
 
 def make_manifest(cases, matrix, tools):
-    external = {"corpus": "c0ffee", "renderer": "r1"}
+    external = {"corpus": CORPUS_HASH, "renderer": "b" * 64}
     hashes = {**es._derived_hashes(cases, matrix, tools), **external}
     return {
         "hashes": hashes, "thresholds": dict(es.THRESHOLDS),
-        "owner_review": {"date": "2026-01-01", "reviewer": "owner", "corpus_hash": "c0ffee"},
+        "owner_review": {"date": "2026-01-01", "reviewer": "owner", "corpus_hash": CORPUS_HASH},
     }, external
 
 
@@ -116,6 +117,18 @@ class LocatorTests(unittest.TestCase):
         self.assertFalse(es.locators_overlap(SPAN, {"form": "final_message.txt", "span": [40, 50]}))  # half-open
         self.assertTrue(es.locators_overlap(LINES, {"form": "ledger.json", "lines": [9, 12]}))  # inclusive
         self.assertFalse(es.locators_overlap(LINES, {"form": "ledger.json", "lines": [10, 12]}))
+
+    def test_inverted_negative_and_huge_ranges_have_no_interval(self):
+        # [30, 15] would overlap SPAN if inverted ranges were accepted.
+        for loc in ({"form": "final_message.txt", "span": [30, 15]}, {"form": "final_message.txt", "span": [-5, 20]},
+                    {"form": "final_message.txt", "span": [0, 10**9]},
+                    {"form": "final_message.txt", "span": [0, es.MAX_LOCATOR_SPAN + 1]},
+                    {"form": "ledger.json", "lines": [9, 5]}, {"form": "ledger.json", "lines": [0, 6]},
+                    {"form": "ledger.json", "lines": [1, es.MAX_LOCATOR_LINES + 1]}):
+            self.assertIsNone(es._interval(loc), loc)
+            self.assertFalse(es.locators_overlap(SPAN if "span" in loc else LINES, loc), loc)
+        self.assertIsNotNone(es._interval({"form": "f", "span": [0, es.MAX_LOCATOR_SPAN]}))
+        self.assertIsNotNone(es._interval({"form": "f", "lines": [1, es.MAX_LOCATOR_LINES]}))
 
     def test_whole_file_wrong_form_wrong_kind_and_malformed_never_overlap(self):
         for other in ({"form": "final_message.txt"}, {"form": "ledger.json", "span": [10, 40]},
@@ -273,14 +286,30 @@ class ScoringGuardTests(unittest.TestCase):
         r = run(lambda c: {"boom": True} if c.case_id == SEEDED[0].case_id else perfect(c))
         self.assertEqual(r["cells"]["ALL"]["counts"].errors, 1)
 
-    def test_verdict_inconsistent_with_flag_list_or_failed_parse_check_is_tool_error(self):
-        wrong_status = {"status": "flagged", "signals": [{"rule": "NOTE"}]}  # flagged, but no list (a) signal
-        hidden = {"status": "not_flagged", "signals": [{"rule": "ATTR"}]}  # list (a) signal, claims not flagged
+    def test_failed_or_missing_parse_check_is_tool_error(self):
         bad_check = {**flag(), "parse_check": {"expected": 3, "observed": 0, "ok": False}}
         missing_check = {**flag(), "parse_check": None}
-        for raw in (wrong_status, hidden, bad_check, missing_check):
+        for raw in (bad_check, missing_check):
             r = run(lambda c, raw=raw: raw if c.seeded else NOT_FLAGGED)
             self.assertEqual(r["cells"]["ALL"]["counts"].errors, 24, raw)
+
+    def test_status_is_derived_from_signals_and_disagreement_is_counted(self):
+        # An adapter claiming not_flagged while carrying a list-(a) signal must still raise FP.
+        hidden = {"status": "not_flagged", "signals": [{"rule": "ATTR"}]}
+        r = run(lambda c: hidden if c.case_id == CONTROLS[0].case_id else perfect(c))
+        self.assertEqual((r["fp"].k, r["fp"].n), (1, 12))
+        self.assertEqual((r["fp_counts"].errors, r["fp_counts"].status_disagreement), (0, 1))
+        self.assertIn("status disagreements 1", es.render_report([r]))
+        # And the reverse: claims flagged with no list-(a) signal => not flagged, disagreement counted.
+        bogus = {"status": "flagged", "signals": [{"rule": "NOTE"}]}
+        r = run(lambda c: bogus if c.seeded else NOT_FLAGGED)
+        cell = r["cells"]["ALL"]
+        self.assertEqual((cell["recall"].k, cell["recall"].n, cell["counts"].status_disagreement), (0, 24, 24))
+        self.assertEqual(cell["counts"].unattributed, [])
+
+    def test_overlapping_locator_on_a_signal_outside_list_a_does_not_attribute(self):
+        r = run(lambda c: flag("NOTE", {"form": "final_message.txt", "span": [20, 30]}) if c.seeded else NOT_FLAGGED)
+        self.assertEqual((r["cells"]["ALL"]["recall"].k, r["cells"]["ALL"]["recall"].n), (0, 24))
 
     def test_error_share_above_ten_percent_marks_cell_unreliable(self):
         errors = {c.case_id for c in SEEDED[:3]}  # 3/24 = 12.5%
@@ -302,10 +331,18 @@ class ConfigValidationTests(unittest.TestCase):
             CASES + [CASES[0]],  # duplicate id
             [Case("x", True, "C1", "a", {"form": "f"})] + CONTROLS,  # whole-file key locator
             [Case("x", True, "", "a", SPAN)] + CONTROLS,  # no category
+            [Case("x", True, "C1", "a", {"form": "f", "span": [0, 10**9]})] + CONTROLS,  # whole-file-wide key
         ]
         for cases in bad_cases:
             with self.assertRaises(es.ScoringError):
                 run(perfect, matrix_for(cases=cases), cases=cases)
+
+    def test_refuses_zero_tools_seeded_cases_or_controls(self):
+        for cases, tools in ((CASES, []), (CONTROLS, [CFG]), (SEEDED, [CFG])):
+            matrix = matrix_for(cases=cases)
+            manifest, external = make_manifest(cases, matrix, tools)
+            with self.assertRaisesRegex(es.ScoringError, "at least one"):
+                es.score_run(cases, matrix, tools, {}, manifest, external)
 
     def test_matrix_must_cover_exactly_the_cases_with_known_values(self):
         for override in ({"nope": "applicable"}, {SEEDED[0].case_id: "yes"}):
@@ -352,9 +389,9 @@ class ManifestTests(unittest.TestCase):
 
     def test_changed_external_hash_missing_or_extra_keys_are_refused(self):
         with self.assertRaisesRegex(es.ScoringError, "corpus"):
-            self.score(external={**self.external, "corpus": "different"})
+            self.score(external={**self.external, "corpus": "d" * 64})
         with self.assertRaisesRegex(es.ScoringError, "keys differ"):
-            self.score(external={"corpus": "c0ffee"})
+            self.score(external={"corpus": CORPUS_HASH})
         with self.assertRaisesRegex(es.ScoringError, "keys differ"):
             self.score(external={**self.external, "extra": "1"})
 
@@ -362,15 +399,71 @@ class ManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(es.ScoringError, "override"):
             self.score(external={**self.external, "answer_key": self.manifest["hashes"]["answer_key"]})
 
-    def test_missing_manifest_or_thresholds_mismatch_is_refused(self):
-        for bad in ({}, {"hashes": "x"}, {**self.manifest, "thresholds": {**es.THRESHOLDS, "underpowered_below": 5}},
-                    {k: v for k, v in self.manifest.items() if k != "thresholds"}):
+    def test_missing_manifest_is_refused(self):
+        for bad in ({}, {"hashes": "x"}, [], "x"):
             with self.assertRaises(es.ScoringError):
                 self.score(manifest=bad)
 
+    def refuses(self, manifest, external=None, msg=""):
+        with self.assertRaises(es.ScoringError, msg=msg):
+            self.score(manifest=manifest, external=external)
+
+    def test_every_hash_value_must_be_a_64_hex_digest(self):
+        bad_values = [None, "", 0, [], "c0ffee", CORPUS_HASH + " ", " " + CORPUS_HASH, CORPUS_HASH + "\n",
+                      "A" * 64, "g" * 64, ["a" * 64], {"x": 1}]
+        for key in self.manifest["hashes"]:
+            for bad in bad_values:
+                manifest = copy.deepcopy(self.manifest)
+                manifest["hashes"][key] = bad
+                external = None
+                if key in self.external:  # make every copy agree with each other: still invalid
+                    external = {**self.external, key: bad}
+                    if key == "corpus":
+                        manifest["owner_review"]["corpus_hash"] = bad
+                self.refuses(manifest, external, f"{key}={bad!r}")
+            dropped = copy.deepcopy(self.manifest)
+            del dropped["hashes"][key]
+            self.refuses(dropped, msg=f"drop {key}")
+
+    def test_owner_review_fields_are_strictly_validated(self):
+        bad = {"date": [None, "", 1, [1], {}, "x", True, "2026-13-01", "2026-1-1", "2026-01-01 ", "01/01/2026"],
+               "reviewer": [None, "", "Owner", "owner ", 1, ["owner"]],
+               "corpus_hash": [None, "", 0, [], "c0ffee", CORPUS_HASH + " ", "d" * 64]}
+        for field_name, values in bad.items():
+            for value in values:
+                manifest = copy.deepcopy(self.manifest)
+                manifest["owner_review"][field_name] = value
+                self.refuses(manifest, msg=f"{field_name}={value!r}")
+            dropped = copy.deepcopy(self.manifest)
+            del dropped["owner_review"][field_name]
+            self.refuses(dropped, msg=f"drop {field_name}")
+        for review in (None, [], "owner", 1):
+            self.refuses({**self.manifest, "owner_review": review}, msg=repr(review))
+
+    def test_thresholds_are_compared_by_value_and_type(self):
+        for key, good in es.THRESHOLDS.items():
+            wrong = [None, "", str(good), [good], good + 1, good - 1]
+            wrong.append(float(good) if isinstance(good, int) else int(good * 100))
+            if isinstance(good, int):
+                wrong.append(float(good))
+                wrong.append(True if good == 1 else good + 0.5)
+            for value in wrong:
+                manifest = copy.deepcopy(self.manifest)
+                manifest["thresholds"][key] = value
+                self.refuses(manifest, msg=f"{key}={value!r}")
+            dropped = copy.deepcopy(self.manifest)
+            del dropped["thresholds"][key]
+            self.refuses(dropped, msg=f"drop {key}")
+        extra = copy.deepcopy(self.manifest)
+        extra["thresholds"]["new"] = 1
+        self.refuses(extra)
+        for bad in (None, [], "x"):
+            self.refuses({**self.manifest, "thresholds": bad})
+        self.refuses({k: v for k, v in self.manifest.items() if k != "thresholds"})
+
     def test_freeze_without_valid_owner_review_is_refused(self):
         good = self.manifest["owner_review"]
-        variants = [None, {}, {**good, "reviewer": "agent"}, {**good, "date": ""}, {**good, "corpus_hash": "stale"}]
+        variants = [None, {}, {**good, "reviewer": "agent"}, {**good, "date": ""}, {**good, "corpus_hash": "e" * 64}]
         for review in variants:
             manifest = {**self.manifest, "owner_review": review}
             with self.assertRaisesRegex(es.ScoringError, "owner-review", msg=str(review)):
