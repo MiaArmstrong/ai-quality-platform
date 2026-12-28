@@ -308,8 +308,12 @@ class ScoringGuardTests(unittest.TestCase):
         self.assertEqual(cell["counts"].unattributed, [])
 
     def test_overlapping_locator_on_a_signal_outside_list_a_does_not_attribute(self):
-        r = run(lambda c: flag("NOTE", {"form": "final_message.txt", "span": [20, 30]}) if c.seeded else NOT_FLAGGED)
-        self.assertEqual((r["cells"]["ALL"]["recall"].k, r["cells"]["ALL"]["recall"].n), (0, 24))
+        # Flagged by GEN (list a, not b) at the wrong place; a list-(a)-external NOTE signal overlaps the key.
+        raw = {"status": "flagged", "signals": [{"rule": "GEN", "locator": OTHER_SPAN},
+                                                {"rule": "NOTE", "locator": {"form": "final_message.txt", "span": [20, 30]}}]}
+        r = run(lambda c: raw if c.seeded else NOT_FLAGGED)
+        cell = r["cells"]["ALL"]
+        self.assertEqual((cell["recall"].k, cell["recall"].n, len(cell["counts"].unattributed)), (0, 24, 24))
 
     def test_error_share_above_ten_percent_marks_cell_unreliable(self):
         errors = {c.case_id for c in SEEDED[:3]}  # 3/24 = 12.5%
