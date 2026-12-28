@@ -152,6 +152,12 @@ If a test loops over returned data, assert the expected data exists first.
 
 If a test depends on a fixture, create or seed it deterministically rather than scanning the environment and silently skipping when absent.
 
+If the expected end state could already hold before the action (default-state trap), start from a different state or assert both the before and after state.
+
+Pin known product defects with explicit characterization tests, not generic expected-failure markers, which pass on any failure.
+
+See `.agents/standards/adversarial-verification.md` for the full list of vacuous-green patterns.
+
 ### Mutation verification for guards
 
 When adding a regression guard for existing-correct behavior:
@@ -181,6 +187,7 @@ Use shared standards under `.agents/standards/`, including:
 - `definition-of-ready.md`
 - `definition-of-done.md`
 - `severity-vs-priority.md`
+- `test-design.md`
 
 Never invent missing requirements.
 

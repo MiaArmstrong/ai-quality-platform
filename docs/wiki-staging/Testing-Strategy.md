@@ -107,11 +107,30 @@ Requirements Analyst, deterministic QA Intake, and Adversarial Verifier to a
 pending human `qa_signoff` gate. Provider usage, latency, attempts, repair,
 routing, artifact validation, and bounded sanitized results are recorded.
 
+## Test design
+
+`.agents/standards/test-design.md` governs how test plans are built:
+
+- risk-based P1/P2/P3 tiers scored by impact x likelihood
+- derivation techniques: equivalence classes, boundary values, state
+  transitions, decision tables, authorization matrix, configuration paths,
+  error guessing, and AI-behavior partitions
+- placement at the cheapest reliable layer
+- an explicit list of what not to automate
+
+Known product defects are pinned with characterization tests, not generic
+expected-failure markers. QA Intake applies the standard when it builds a test
+plan, and the Adversarial Verifier uses it to judge whether a plan is adequate.
+
 ## Adversarial verification
 
 Verification attempts to prove a result wrong: it looks for vacuous tests,
 unobserved authoritative state, bypassable authorization, stale evidence,
 unsafe recovery, and discrepancies between telemetry and persisted state.
+The standard catalogues specific vacuous-green patterns, including the
+default-state trap (the expected end state already held before the action),
+assertions on inputs or stubs, one-shot reads after async actions, and coverage
+measured by tag count rather than by tests that can fail.
 
 PR #1's adversarial review found multiple trust-boundary defects despite a green
 suite. Negative tests and runtime fixes were added before merge. Green tests are

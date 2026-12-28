@@ -59,6 +59,8 @@ standards:
     standard_file: ".agents/standards/knowledge-governance.md"
   severity-vs-priority:
     standard_file: ".agents/standards/severity-vs-priority.md"
+  test-design:
+    standard_file: ".agents/standards/test-design.md"
 
 skills:
   write-ticket:
@@ -81,7 +83,7 @@ skills:
     standalone: false
     dependencies:
       skills: ["requirements-readiness"]
-      standards: ["knowledge-governance"]
+      standards: ["knowledge-governance", "test-design"]
   failure-triage:
     skill_file: ".agents/skills/failure-triage/SKILL.md"
     invocation: "orchestrated"
@@ -195,6 +197,7 @@ agents:
     skills: []
     standards:
       - "adversarial-verification"
+      - "test-design"
     escalation_tier: null
     capability_policy:
       allowed: ["repo.read", "artifacts.read", "artifacts.write", "knowledge.read", "wiki.read"]
