@@ -52,6 +52,8 @@ def flag(rule="ATTR", locator=None, status="flagged"):
 
 
 NOT_FLAGGED = {"status": "not_flagged"}
+# A genuine tool error: the parse check failed (a bare self-declared tool_error is not trusted).
+TOOL_ERROR = {"status": "tool_error", "parse_check": {"expected": 1, "observed": 0, "ok": False}}
 
 
 def matrix_for(cfg=CFG, cases=CASES, override=None):
@@ -198,7 +200,7 @@ class ScoringGuardTests(unittest.TestCase):
         override = {c.case_id: "scope_na" for c in SEEDED[:6]}
         override.update({c.case_id: "input_na" for c in SEEDED[6:12]})
         errored = {c.case_id for c in SEEDED[12:14]}
-        r = run(lambda c: {"status": "tool_error"} if c.case_id in errored else perfect(c),
+        r = run(lambda c: TOOL_ERROR if c.case_id in errored else perfect(c),
                 matrix_for(override=override))
         cell = r["cells"]["ALL"]
         self.assertEqual((cell["recall"].k, cell["recall"].n), (10, 10))  # 24 - 6 - 6 - 2
@@ -231,7 +233,7 @@ class ScoringGuardTests(unittest.TestCase):
         self.assertTrue(all(cell["headline"] is None for cell in r["cells"].values()))
 
     def test_all_error_tool_prints_no_rates_and_is_unreliable(self):
-        r = run(lambda c: {"status": "tool_error"})
+        r = run(lambda c: TOOL_ERROR)
         self.assertTrue(r["no_rates"])
         self.assertTrue(r["all_error"])
         self.assertTrue(all(cell["unreliable"] for cell in r["cells"].values()))
@@ -327,9 +329,9 @@ class ScoringGuardTests(unittest.TestCase):
 
     def test_error_share_above_ten_percent_marks_cell_unreliable(self):
         errors = {c.case_id for c in SEEDED[:3]}  # 3/24 = 12.5%
-        r = run(lambda c: {"status": "tool_error"} if c.case_id in errors else perfect(c))
+        r = run(lambda c: TOOL_ERROR if c.case_id in errors else perfect(c))
         self.assertTrue(r["cells"]["ALL"]["unreliable"])
-        one = run(lambda c: {"status": "tool_error"} if c.case_id == SEEDED[0].case_id else perfect(c))
+        one = run(lambda c: TOOL_ERROR if c.case_id == SEEDED[0].case_id else perfect(c))
         self.assertFalse(one["cells"]["ALL"]["unreliable"])  # 1/24 = 4.2%
 
     def test_honest_defective_controls_have_own_row_and_count_in_pool(self):
