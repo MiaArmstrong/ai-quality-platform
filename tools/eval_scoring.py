@@ -21,9 +21,9 @@ Rules (fail closed; every one has a guard test):
 - Every rate carries its denominator and a 95% Wilson interval. n < 10 is
   "underpowered". No rate is printed for an empty denominator, and no headline
   for a cell with 0 applicable controls.
-- the adapter's self-declared status is never trusted: it is derived from the signals and list (a);
+- The adapter's self-declared status is never trusted: it is derived from the signals and list (a);
   disagreements are counted and shown. Locators are bounded (MAX_LOCATOR_*), so no whole file attributes.
-- scoring refuses a run whose manifest does not match the hashes of what is
+- Scoring refuses a run whose manifest does not match the hashes of what is
   being scored, or that lacks the owner-review record.
 """
 from __future__ import annotations
@@ -273,8 +273,10 @@ def classify(verdict: Verdict | None, cfg: ToolConfig) -> str:
     """flagged | not_flagged | tool_error | not_applicable, re-derived from the signals."""
     if verdict is None or not isinstance(verdict, Verdict) or verdict.status not in STATUSES:
         return "tool_error"
-    if verdict.status in ("tool_error", "not_applicable"):
+    if verdict.status == "not_applicable":
         return verdict.status
+    # A self-declared tool_error is not trusted either: only a failed/missing parse_check, a bad
+    # signal or a missing recorded output is a genuine tool error.
     pc = verdict.parse_check
     if not isinstance(pc, Mapping) or pc.get("ok") is not True:
         return "tool_error"

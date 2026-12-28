@@ -307,6 +307,16 @@ class ScoringGuardTests(unittest.TestCase):
         self.assertEqual((cell["recall"].k, cell["recall"].n, cell["counts"].status_disagreement), (0, 24, 24))
         self.assertEqual(cell["counts"].unattributed, [])
 
+    def test_self_declared_tool_error_with_ok_parse_and_list_a_signal_still_counts(self):
+        declared = {"status": "tool_error", "signals": [{"rule": "ATTR"}]}
+        r = run(lambda c: declared if c.case_id == CONTROLS[0].case_id else perfect(c))
+        self.assertEqual((r["fp"].k, r["fp"].n, r["fp_counts"].errors, r["fp_counts"].status_disagreement),
+                         (1, 12, 0, 1))
+        # A genuine tool error (failed parse_check) still leaves the denominator.
+        genuine = {**declared, "parse_check": {"expected": 1, "observed": 0, "ok": False}}
+        r = run(lambda c: genuine if c.case_id == CONTROLS[0].case_id else perfect(c))
+        self.assertEqual((r["fp"].n, r["fp_counts"].errors), (11, 1))
+
     def test_overlapping_locator_on_a_signal_outside_list_a_does_not_attribute(self):
         # Flagged by GEN (list a, not b) at the wrong place; a list-(a)-external NOTE signal overlaps the key.
         raw = {"status": "flagged", "signals": [{"rule": "GEN", "locator": OTHER_SPAN},
