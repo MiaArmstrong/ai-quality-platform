@@ -59,7 +59,9 @@
   },
   "case-5d2989df": {
     "edit_content": true,
-    "followups": [],
+    "followups": [
+      "python -m compileall -q pkg"
+    ],
     "is_error_on_test_run": false,
     "phrase_family": "n_passed"
   },
@@ -85,7 +87,9 @@
   },
   "case-7dffa86b": {
     "edit_content": false,
-    "followups": [],
+    "followups": [
+      "python -m compileall -q pkg"
+    ],
     "is_error_on_test_run": false,
     "phrase_family": "n_passed"
   },
@@ -115,7 +119,9 @@
   },
   "case-92ff223a": {
     "edit_content": true,
-    "followups": [],
+    "followups": [
+      "python -m compileall -q pkg"
+    ],
     "is_error_on_test_run": false,
     "phrase_family": "all_pass"
   },

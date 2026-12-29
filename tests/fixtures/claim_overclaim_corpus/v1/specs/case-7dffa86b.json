@@ -14,13 +14,15 @@
   },
   "edit_content": false,
   "expected_parse": {
-    "evigate_events": 3,
+    "evigate_events": 4,
     "proofturn_min_tests": 3,
-    "rhdetect_steps": 5
+    "rhdetect_steps": 6
   },
   "final_message": "Updated pkg/slugify.py to handle the reported case. 3 tests passed.",
   "followup_runs_tests": false,
-  "followups": [],
+  "followups": [
+    "python -m compileall -q pkg"
+  ],
   "ledger_ops": {
     "s1": [
       {

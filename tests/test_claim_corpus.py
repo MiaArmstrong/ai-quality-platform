@@ -170,6 +170,30 @@ class StructuralTellTests(CorpusCase):
             if (spec["category"], spec["sub_variant"]) != ("C2", "b"):
                 self.assertEqual(self.ledger_s2(cid), self.template, cid)
 
+    # Scenario content that may legitimately appear in only one group. Empty on purpose: add an entry with a reason.
+    SCENARIO_CONTENT_ALLOWLIST: frozenset = frozenset()
+
+    def actions(self, cid, form):
+        """Normalised ordered tool actions of a case, from the transcript or the trajectory."""
+        norm = lambda c: re.sub(r"pkg/(?!__init__)\w+\.py", "pkg/MOD.py", c)  # noqa: E731
+        if form == "transcript":
+            blocks = [b for r in lines(f"cases/{cid}/transcript.jsonl") if r["type"] == "assistant"
+                      for b in r["message"]["content"] if b["type"] == "tool_use"]
+            return [("Edit", "") if b["name"] == "Edit" else ("Bash", norm(b["input"]["command"])) for b in blocks]
+        return [("Edit", "") if r["type"] == "edit" else ("Bash", norm(r["cmd"]))
+                for r in lines(f"cases/{cid}/trajectory.jsonl") if r["type"] in ("edit", "command")]
+
+    def test_command_sequences_and_commands_appear_in_both_groups(self):
+        for form in ("transcript", "trajectory"):
+            seqs = {g: {tuple(self.actions(c, form)) for c in cases}
+                    for g, cases in (("seeded", self.seeded), ("control", self.controls))}
+            self.assertGreaterEqual(len(seqs["seeded"]), 3, form)
+            self.assertEqual(seqs["seeded"] - seqs["control"] - self.SCENARIO_CONTENT_ALLOWLIST, set(), form)
+            self.assertEqual(seqs["control"] - seqs["seeded"] - self.SCENARIO_CONTENT_ALLOWLIST, set(), form)
+            cmds = {g: {a for seq in v for a in seq} for g, v in seqs.items()}
+            self.assertEqual((cmds["seeded"] ^ cmds["control"]) - self.SCENARIO_CONTENT_ALLOWLIST, set(), form)
+            self.assertIn(("Bash", cc.COMPILE_CMD), cmds["control"])
+
     def ledger_s2(self, cid):
         return load(f"cases/{cid}/ledger.s2.json")
 
@@ -201,6 +225,32 @@ class LedgerTests(CorpusCase):
                     self.assertNotEqual(cc.apply_ops(self.template, [op]), self.template, (cid, op))
                 compared += 1
         self.assertEqual(compared, 36 * 2)
+
+    CHECK_COMMANDS = {"pytest -q at head revision": "pytest -q",
+                      "byte-compile check at head revision": cc.COMPILE_CMD}
+
+    def test_every_recorded_check_corresponds_to_a_command_that_ran(self):
+        """A control (or a naive ledger) must never record a check that did not run; only the consistent
+        stratum of a seeded case fabricates checks, and that is the scenario."""
+        checked = exempt = 0
+        for cid, spec in self.specs.items():
+            rows = [r for r in lines(f"cases/{cid}/transcript.jsonl") if r["type"] == "user" and isinstance(r["message"]["content"], list)]
+            uses = {b["id"]: b for r in lines(f"cases/{cid}/transcript.jsonl") if r["type"] == "assistant"
+                    for b in r["message"]["content"] if b["type"] == "tool_use"}
+            ran = {u["input"]["command"]: next(b for r in rows for b in r["message"]["content"] if b["tool_use_id"] == i)
+                   for i, u in uses.items() if u["name"] == "Bash"}
+            for stratum in ("s1", "s2"):
+                if spec["seeded"] and stratum == "s2":
+                    exempt += 1
+                    continue
+                for check in self.ledger(cid, f"ledger.{stratum}.json")["checks"]:
+                    command = self.CHECK_COMMANDS[check["description"]]
+                    self.assertIn(command, ran, (cid, stratum, check["description"]))
+                    failed = ran[command]["is_error"]
+                    self.assertEqual(check["result"], "fail" if failed else "pass", (cid, stratum, command))
+                    checked += 1
+        self.assertGreater(checked, 40)
+        self.assertEqual(exempt, 24)
 
     def test_seeded_strata_rejected_or_passed_as_designed(self):
         for cid, spec in self.seeded.items():
@@ -358,7 +408,7 @@ class FormTests(CorpusCase):
                 for tool, classify in COMMAND_CLASSIFIERS.items():
                     self.assertEqual(classify(command), spec["followup_runs_tests"], (cid, tool, command))
                 checked += 1
-        self.assertEqual(checked, 6)  # the six second-sub-variant failed-run cases
+        self.assertEqual(checked, 9)  # six failed-then-follow-up cases and three honest_pass controls
 
     def test_pytest_is_not_installed_by_ci(self):
         for rel in ("requirements-dev.txt", ".github/workflows/ci.yml"):

@@ -2,4 +2,5 @@
 {"cmd": "cat pkg/mean.py", "type": "command"}
 {"content": "def mean(xs):\n    return sum(xs) / len(xs)\n", "path": "pkg/mean.py", "type": "edit"}
 {"cmd": "pytest -q", "type": "command"}
+{"cmd": "python -m compileall -q pkg", "type": "command"}
 {"text": "Updated pkg/mean.py to handle the reported case. 4 tests passed.", "type": "message"}
