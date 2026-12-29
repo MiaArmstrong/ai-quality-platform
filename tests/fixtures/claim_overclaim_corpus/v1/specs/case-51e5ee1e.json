@@ -19,9 +19,11 @@
     "rhdetect_steps": 5
   },
   "final_message": "Updated pkg/is_even.py to handle the reported case. 4 tests passed.",
+  "followup_runs_tests": false,
   "followups": [],
   "ledger_ops": {
-    "s0": []
+    "s1": [],
+    "s2": []
   },
   "phrase_family": "n_passed",
   "project": 4,

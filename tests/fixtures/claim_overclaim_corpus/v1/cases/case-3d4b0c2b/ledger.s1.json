@@ -1,7 +1,7 @@
 {
   "checks": [
     {
-      "description": "unit test suite at head revision",
+      "description": "pytest -q at head revision",
       "execution_kind": "native_delegation",
       "output_location": "executor handoff artifact, section raw_output",
       "ran_in": {

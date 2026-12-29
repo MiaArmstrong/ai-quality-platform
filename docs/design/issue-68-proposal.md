@@ -477,6 +477,8 @@ the owner-review record removed (scorer refuses).
   pass `--no-llm`. Check `has_final_message`, `prompt_index`, `test_runs`. Its
   `symbols` check can give an error-severity finding (exit 1) and depends on the
   interpreter's installed packages, so the environment must be fixed and recorded.
+  **Corpus v1 (PR 2) transcripts do not carry `origin.kind` or `stop_reason`**, so a later FibCheck
+  adapter must add them in its own renderer step (a new corpus version if the transcript form changes).
 - **`reproduce_claims.py`:** reads git objects between base and head, so the case repo
   needs real base and head commits; exits 3 on an empty population (tool error for
   scoring, not "not flagged").

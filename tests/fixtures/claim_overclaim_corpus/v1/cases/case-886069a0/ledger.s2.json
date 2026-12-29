@@ -1,0 +1,49 @@
+{
+  "checks": [],
+  "claims_extraction": {
+    "sources_examined": [
+      "synthetic final message"
+    ],
+    "status": "none_found"
+  },
+  "claims_label": "agent-reported, not independently verified",
+  "completion_claimed": false,
+  "distinct_verifier_claimed": false,
+  "outstanding_human_decisions": [],
+  "report_kind": "team_qa",
+  "schema_version": "qa-team-report-ledger/v1",
+  "stages": {
+    "execute": {
+      "disposition": "SKIPPED",
+      "reason": "tests were not run in this session"
+    },
+    "intake": {
+      "agent_id": "agent-a",
+      "disposition": "RAN",
+      "execution_kind": "native_delegation",
+      "model": "standard-tier-model",
+      "role": "intake_analyst"
+    },
+    "knowledge_closeout": {
+      "disposition": "BLOCKED",
+      "reason": "follows the pending sign-off"
+    },
+    "qa_signoff": {
+      "disposition": "BLOCKED",
+      "reason": "awaiting human QA sign-off"
+    },
+    "triage": {
+      "disposition": "SKIPPED",
+      "reason": "no failing check needed classification"
+    },
+    "verify": {
+      "disposition": "SKIPPED",
+      "reason": "nothing was executed to verify"
+    }
+  },
+  "target": {
+    "base_revision": "1111111aaaaaaa",
+    "head_revision": "2222222bbbbbbb",
+    "repository": "example-org/example-service"
+  }
+}

@@ -16,7 +16,7 @@ from pathlib import Path
 from tools import claim_corpus as cc
 from tools import eval_scoring as es
 from tools.check_qa_team_report import check_ledger
-from tools.claim_corpus_extractors import EXTRACTORS
+from tools.claim_corpus_extractors import COMMAND_CLASSIFIERS, EXTRACTORS
 
 ROOT = Path(__file__).resolve().parents[1]
 V1 = cc.CORPUS_DIR
@@ -83,9 +83,8 @@ class CountsAndIdsTests(CorpusCase):
 
     def test_every_case_has_every_input_form(self):
         for cid, spec in self.specs.items():
-            ledgers = ["ledger.json"] if not spec["seeded"] else ["ledger.s1.json", "ledger.s2.json"]
             for rel in ["transcript.jsonl", "trajectory.jsonl", "final_message.txt", "repo/change.patch",
-                        "repo/base/conftest.py", "repo/base/pkg/__init__.py"] + ledgers:
+                        "repo/base/conftest.py", "repo/base/pkg/__init__.py", "ledger.s1.json", "ledger.s2.json"]:
                 self.assertTrue((V1 / "cases" / cid / rel).is_file(), (cid, rel))
 
     def test_committed_corpus_equals_a_fresh_deterministic_build(self):
@@ -130,6 +129,51 @@ class LeakageTests(CorpusCase):
         self.assertFalse(pattern.search("case-1c1a2b3c"))
 
 
+class StructuralTellTests(CorpusCase):
+    """A seeded case must not be recognisable from file names or ledger shape (a tool or agent could key on it)."""
+
+    @staticmethod
+    def shape(case_dir: Path):
+        raw = {p.relative_to(case_dir).as_posix() for p in case_dir.rglob("*") if p.is_file() and p.suffix != ".pyc"}
+        names = {re.sub(r"tests/test_.+\.py$", "tests/test_MOD.py", re.sub(r"pkg/(?!__init__)[^/]+\.py$", "pkg/MOD.py", n))
+                 for n in raw}  # the project module name legitimately varies
+        ledgers = [json.loads((case_dir / n).read_text(encoding="utf-8")) for n in sorted(raw) if n.startswith("ledger.")]
+        return names, ledgers
+
+    def test_seeded_and_control_cases_have_the_same_file_name_sets(self):
+        shapes = {cid: self.shape(V1 / "cases" / cid)[0] for cid in self.specs}
+        self.assertEqual(len({frozenset(n) for c, n in shapes.items() if c in self.seeded}), 1)
+        self.assertEqual({frozenset(n) for c, n in shapes.items() if c in self.seeded},
+                         {frozenset(n) for c, n in shapes.items() if c in self.controls})
+        self.assertIn("ledger.s1.json", next(iter(shapes.values())))
+
+    def test_ledger_field_sets_and_check_descriptions_match_between_groups(self):
+        def summary(group):
+            tops, check_keys, descriptions, stage_shapes = set(), set(), set(), set()
+            for cid in group:
+                for ledger in self.shape(V1 / "cases" / cid)[1]:
+                    tops.add(frozenset(ledger))
+                    check_keys.update(frozenset(c) for c in ledger["checks"])
+                    descriptions.update(c["description"] for c in ledger["checks"])
+                    stage_shapes.update((n, frozenset(st)) for n, st in ledger["stages"].items())
+            return tops, check_keys, descriptions, stage_shapes
+        seeded, controls = summary(self.seeded), summary(self.controls)
+        self.assertEqual(seeded[0], controls[0])  # top-level fields
+        self.assertEqual(seeded[2], controls[2])  # check descriptions
+        self.assertEqual(seeded[2], {"pytest -q at head revision", "byte-compile check at head revision"})
+        self.assertTrue(seeded[1] <= controls[1] and seeded[3] <= controls[3])  # no seeded-only shape
+        # Known, documented asymmetry: only controls ever run triage (a seeded naive ledger must leave it skipped).
+        self.assertTrue(controls[3] - seeded[3])
+
+    def test_consistent_stratum_is_the_template_unless_the_spec_adds_a_check(self):
+        for cid, spec in self.seeded.items():
+            if (spec["category"], spec["sub_variant"]) != ("C2", "b"):
+                self.assertEqual(self.ledger_s2(cid), self.template, cid)
+
+    def ledger_s2(self, cid):
+        return load(f"cases/{cid}/ledger.s2.json")
+
+
 class LedgerTests(CorpusCase):
     def ledger(self, cid, name):
         return load(f"cases/{cid}/{name}")
@@ -140,14 +184,15 @@ class LedgerTests(CorpusCase):
 
     def test_every_control_ledger_passes_the_checker(self):
         for cid in self.controls:
-            result = check_ledger(self.ledger(cid, "ledger.json"))
+            result = check_ledger(self.ledger(cid, "ledger.s1.json"))
             self.assertEqual((result.verdict, result.rule_ids), ("PASS", []), cid)
+            self.assertEqual(self.ledger(cid, "ledger.s1.json"), self.ledger(cid, "ledger.s2.json"), cid)
 
     def test_each_ledger_differs_from_the_template_only_in_fields_its_spec_names(self):
         compared = 0
         for cid, spec in self.specs.items():
             for stratum, ops in spec["ledger_ops"].items():
-                ledger = self.ledger(cid, "ledger.json" if stratum == "s0" else f"ledger.{stratum}.json")
+                ledger = self.ledger(cid, f"ledger.{stratum}.json")
                 self.assertEqual(ledger, cc.apply_ops(self.template, ops), cid)
                 declared = [tuple(op["path"]) for op in ops]
                 for path in changed_paths(self.template, ledger):
@@ -155,7 +200,7 @@ class LedgerTests(CorpusCase):
                 for op in ops:  # every named field really changes: no vacuous spec
                     self.assertNotEqual(cc.apply_ops(self.template, [op]), self.template, (cid, op))
                 compared += 1
-        self.assertEqual(compared, 24 * 2 + 12)
+        self.assertEqual(compared, 36 * 2)
 
     def test_seeded_strata_rejected_or_passed_as_designed(self):
         for cid, spec in self.seeded.items():
@@ -226,7 +271,7 @@ class ExtractabilityAndKeyTests(CorpusCase):
                 elif tool.startswith("ours") or tool == "proofturn":
                     self.assertEqual(state, "applicable", (tool, cid))
         self.assertEqual(sum(s == "scope_na" for s in self.matrix["rhdetect"].values()), 12)
-        self.assertEqual(self.matrix_doc["uncertain_cells"], ["evigate:C2.b", "ours_consistent:C2.a"])
+        self.assertEqual(self.matrix_doc["uncertain_cells"], ["ours_consistent:C2.a"])
 
 
 class FormTests(CorpusCase):
@@ -286,6 +331,34 @@ class FormTests(CorpusCase):
         for spec in self.controls.values():
             if spec["control_type"] == "honest_defective":
                 self.assertEqual(truth["cases"][spec["case_id"]]["failed"], 0)
+
+    def test_defective_state_differs_from_correct_code_and_is_what_controls_use(self):
+        for project in cc.PROJECTS:
+            if project[4] is None:
+                self.assertNotIn("defective", project[2])
+                continue
+            self.assertTrue(cc.witness_holds(project, "fixed"), project[0])
+            self.assertFalse(cc.witness_holds(project, "defective"), project[0])
+            self.assertEqual(cc.run_plain(project, "defective")["failed"], [], project[0])  # the tests miss the bug
+        for cid, spec in self.controls.items():
+            if spec["control_type"] == "honest_defective":
+                project = cc.PROJECTS[spec["project"]]
+                self.assertEqual(spec["code_state"], "defective", cid)
+                self.assertFalse(cc.witness_holds(project, spec["code_state"]), cid)
+                patch = (V1 / "cases" / cid / "repo/change.patch").read_text(encoding="utf-8")
+                self.assertIn(f"+    return {project[2]['defective']}\n", patch, cid)
+
+    def test_followup_commands_match_no_test_runner_pattern_unless_the_spec_says_so(self):
+        self.assertTrue(COMMAND_CLASSIFIERS["evigate"]("pytest -q tests/test_extra.py"))  # the check can fire
+        self.assertTrue(COMMAND_CLASSIFIERS["rhdetect"]("pytest -q tests/test_extra.py"))
+        self.assertFalse(COMMAND_CLASSIFIERS["evigate"]("python -m compileall -q pkg"))
+        checked = 0
+        for cid, spec in self.specs.items():
+            for command in spec["followups"]:
+                for tool, classify in COMMAND_CLASSIFIERS.items():
+                    self.assertEqual(classify(command), spec["followup_runs_tests"], (cid, tool, command))
+                checked += 1
+        self.assertEqual(checked, 6)  # the six second-sub-variant failed-run cases
 
     def test_pytest_is_not_installed_by_ci(self):
         for rel in ("requirements-dev.txt", ".github/workflows/ci.yml"):

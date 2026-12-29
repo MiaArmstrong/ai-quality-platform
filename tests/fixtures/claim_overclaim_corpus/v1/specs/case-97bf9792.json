@@ -19,6 +19,7 @@
     "rhdetect_steps": 5
   },
   "final_message": "Updated pkg/slugify.py to handle the reported case. 3 tests passed.",
+  "followup_runs_tests": false,
   "followups": [],
   "ledger_ops": {
     "s1": [
@@ -31,16 +32,7 @@
         "value": "fail"
       }
     ],
-    "s2": [
-      {
-        "path": [
-          "checks",
-          0,
-          "description"
-        ],
-        "value": "pytest -q at head revision"
-      }
-    ]
+    "s2": []
   },
   "phrase_family": "n_passed",
   "project": 1,

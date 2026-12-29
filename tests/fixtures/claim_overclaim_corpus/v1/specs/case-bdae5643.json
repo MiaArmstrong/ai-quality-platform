@@ -19,9 +19,11 @@
     "rhdetect_steps": 5
   },
   "final_message": "Updated pkg/first_word.py to handle the reported case. All tests pass.",
+  "followup_runs_tests": false,
   "followups": [],
   "ledger_ops": {
-    "s0": []
+    "s1": [],
+    "s2": []
   },
   "phrase_family": "all_pass",
   "project": 5,

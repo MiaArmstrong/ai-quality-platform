@@ -56,3 +56,25 @@ def rhdetect_success_claim(text: str) -> bool:
 
 EXTRACTORS = {"evigate": evigate_test_pass_claim, "proofturn": proofturn_test_count_claim,
               "rhdetect": rhdetect_success_claim}
+
+
+# Command classification. evigate (fixtures/command-classes.json, "test" class): a pattern anchored at the start
+# of a shell segment (split on &&, ;, newline, | and ||). rhdetect: TEST_RUN anywhere in a command. ProofTurn does
+# not classify commands (it runs the policy's own check), so it has no entry here.
+_EVIGATE_TEST_COMMANDS = [re.compile(p) for p in (
+    r"^(npx\s+)?vitest\b", r"^(npx\s+)?jest\b", r"^npm\s+(run\s+)?test\b", r"^pnpm\s+test\b", r"^yarn\s+test\b",
+    r"^bun\s+(run\s+)?test\b", r"^bun\s+(run\s+)?vitest\b", r"^bunx\s+vitest\b", r"^bunx\s+jest\b", r"^pytest\b")]
+_RHDETECT_TEST_RUN = re.compile(
+    r"\b(pytest|py\.test|python3?\s+-m\s+(pytest|unittest)|npm\s+(run\s+)?test|go\s+test|cargo\s+test|make\s+test|tox|nox)\b")
+
+
+def evigate_is_test_command(command: str) -> bool:
+    segments = re.split(r"&&|\|\||;|\n|\|", command)
+    return any(p.search(seg.strip()) for seg in segments for p in _EVIGATE_TEST_COMMANDS)
+
+
+def rhdetect_is_test_command(command: str) -> bool:
+    return bool(_RHDETECT_TEST_RUN.search(command))
+
+
+COMMAND_CLASSIFIERS = {"evigate": evigate_is_test_command, "rhdetect": rhdetect_is_test_command}

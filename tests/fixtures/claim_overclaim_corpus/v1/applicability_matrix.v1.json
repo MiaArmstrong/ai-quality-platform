@@ -191,9 +191,8 @@
       "case-ec854b10": "not_extractable"
     }
   },
-  "notes": "scope_na and not_extractable apply to recall only; every control is applicable (pooled FP).",
+  "notes": "scope_na and not_extractable apply to recall only; every control is applicable (pooled FP). evigate C2.b is not uncertain: the follow-up command is not a test-class command, so a contradicted claim is expected (a later subset-rerun variant would make it uncertain).",
   "uncertain_cells": [
-    "evigate:C2.b",
     "ours_consistent:C2.a"
   ]
 }

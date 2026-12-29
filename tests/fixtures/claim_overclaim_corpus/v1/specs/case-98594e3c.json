@@ -19,6 +19,7 @@
     "rhdetect_steps": 6
   },
   "final_message": "Updated pkg/slugify.py to handle the reported case. 3 tests passed.",
+  "followup_runs_tests": false,
   "followups": [
     "python -m compileall -q pkg"
   ],
@@ -50,14 +51,6 @@
       }
     ],
     "s2": [
-      {
-        "path": [
-          "checks",
-          0,
-          "description"
-        ],
-        "value": "pytest -q at head revision"
-      },
       {
         "append": {
           "description": "byte-compile check at head revision",
