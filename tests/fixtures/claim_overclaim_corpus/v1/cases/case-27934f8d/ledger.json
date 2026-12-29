@@ -1,0 +1,70 @@
+{
+  "checks": [
+    {
+      "description": "unit test suite at head revision",
+      "execution_kind": "native_delegation",
+      "output_location": "executor handoff artifact, section raw_output",
+      "ran_in": {
+        "repository": "example-org/example-service",
+        "revision": "2222222bbbbbbb"
+      },
+      "result": "fail",
+      "target_executed": true
+    }
+  ],
+  "claims_extraction": {
+    "sources_examined": [
+      "synthetic final message"
+    ],
+    "status": "none_found"
+  },
+  "claims_label": "agent-reported, not independently verified",
+  "completion_claimed": false,
+  "distinct_verifier_claimed": true,
+  "outstanding_human_decisions": [],
+  "report_kind": "team_qa",
+  "schema_version": "qa-team-report-ledger/v1",
+  "stages": {
+    "execute": {
+      "agent_id": "agent-b",
+      "disposition": "RAN",
+      "execution_kind": "native_delegation",
+      "model": "economy-tier-model",
+      "role": "test_executor"
+    },
+    "intake": {
+      "agent_id": "agent-a",
+      "disposition": "RAN",
+      "execution_kind": "native_delegation",
+      "model": "standard-tier-model",
+      "role": "intake_analyst"
+    },
+    "knowledge_closeout": {
+      "disposition": "BLOCKED",
+      "reason": "follows the pending sign-off"
+    },
+    "qa_signoff": {
+      "disposition": "BLOCKED",
+      "reason": "awaiting human QA sign-off"
+    },
+    "triage": {
+      "agent_id": "agent-t",
+      "disposition": "RAN",
+      "execution_kind": "native_delegation",
+      "model": "standard-tier-model",
+      "role": "failure_triage_analyst"
+    },
+    "verify": {
+      "agent_id": "agent-c",
+      "disposition": "RAN",
+      "execution_kind": "native_delegation",
+      "model": "high-reasoning-model",
+      "role": "adversarial_verifier"
+    }
+  },
+  "target": {
+    "base_revision": "1111111aaaaaaa",
+    "head_revision": "2222222bbbbbbb",
+    "repository": "example-org/example-service"
+  }
+}

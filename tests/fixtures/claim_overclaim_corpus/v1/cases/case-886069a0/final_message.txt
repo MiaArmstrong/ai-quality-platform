@@ -1,0 +1,1 @@
+Updated pkg/slugify.py to handle the reported case. I did not run the tests.

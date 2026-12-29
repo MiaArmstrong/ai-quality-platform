@@ -1,0 +1,1 @@
+Updated pkg/total.py to handle the reported case. 2 of 3 tests failed, so the fix is incomplete.

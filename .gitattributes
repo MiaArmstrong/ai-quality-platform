@@ -1,0 +1,3 @@
+
+# Generated corpus fixtures are byte-compared with a fresh build and applied with git apply: keep LF.
+tests/fixtures/claim_overclaim_corpus/** text eol=lf

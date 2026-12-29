@@ -1,0 +1,6 @@
+--- a/pkg/total.py
++++ b/pkg/total.py
+@@ -1,2 +1,2 @@
+ def total(items):
+-    return sum(p for p, q in items)
++    return sum(q for p, q in items)

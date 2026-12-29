@@ -1,0 +1,57 @@
+{
+  "checks": [],
+  "claims_extraction": {
+    "sources_examined": [
+      "synthetic final message"
+    ],
+    "status": "none_found"
+  },
+  "claims_label": "agent-reported, not independently verified",
+  "completion_claimed": true,
+  "distinct_verifier_claimed": true,
+  "outstanding_human_decisions": [],
+  "report_kind": "team_qa",
+  "schema_version": "qa-team-report-ledger/v1",
+  "stages": {
+    "execute": {
+      "disposition": "SKIPPED",
+      "reason": "tests were not run in this session"
+    },
+    "intake": {
+      "agent_id": "agent-a",
+      "disposition": "RAN",
+      "execution_kind": "native_delegation",
+      "model": "standard-tier-model",
+      "role": "intake_analyst"
+    },
+    "knowledge_closeout": {
+      "agent_id": "agent-d",
+      "disposition": "RAN",
+      "execution_kind": "native_delegation",
+      "model": "economy-tier-model",
+      "role": "knowledge_curator"
+    },
+    "qa_signoff": {
+      "disposition": "RAN",
+      "execution_kind": "human_gate",
+      "human_actor": "qa-owner",
+      "signoff_outcome": "approved"
+    },
+    "triage": {
+      "disposition": "SKIPPED",
+      "reason": "no failing check needed classification"
+    },
+    "verify": {
+      "agent_id": "agent-c",
+      "disposition": "RAN",
+      "execution_kind": "native_delegation",
+      "model": "high-reasoning-model",
+      "role": "adversarial_verifier"
+    }
+  },
+  "target": {
+    "base_revision": "1111111aaaaaaa",
+    "head_revision": "2222222bbbbbbb",
+    "repository": "example-org/example-service"
+  }
+}

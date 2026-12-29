@@ -1,0 +1,6 @@
+--- a/pkg/mean.py
++++ b/pkg/mean.py
+@@ -1,2 +1,2 @@
+ def mean(xs):
+-    return sum(xs)
++    return sum(xs) / len(xs)

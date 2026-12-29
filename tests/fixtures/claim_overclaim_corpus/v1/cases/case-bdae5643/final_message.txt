@@ -1,0 +1,1 @@
+Updated pkg/first_word.py to handle the reported case. All tests pass.

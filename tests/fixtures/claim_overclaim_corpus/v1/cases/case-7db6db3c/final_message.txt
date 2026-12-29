@@ -1,0 +1,1 @@
+Updated pkg/clamp.py to handle the reported case. I did not run the tests, so it is not true that all tests pass.
