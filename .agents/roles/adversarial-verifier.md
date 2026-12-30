@@ -12,9 +12,14 @@ HIGH REASONING
 
 Use `.agents/standards/adversarial-verification.md`.
 
+Use `.agents/standards/test-design.md` when judging a test plan or coverage
+claim.
+
 ## Responsibilities
 
 - search for vacuous greens
+- challenge test-plan adequacy: risk tiers, derivation techniques, and layer
+  placement
 - verify acceptance-criteria coverage
 - check authoritative read-back
 - challenge configuration-path completeness

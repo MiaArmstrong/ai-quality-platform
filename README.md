@@ -287,4 +287,5 @@ remains outstanding.
 
 Copyright © 2026 Mia Armstrong. All rights reserved.
 
-See [COPYRIGHT](COPYRIGHT) for usage terms.
+See [COPYRIGHT](COPYRIGHT) for usage terms. Some adapted third-party material
+is under its own license; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

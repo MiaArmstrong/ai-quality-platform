@@ -330,6 +330,13 @@ Consider:
 
 ### 13. Build the test plan
 
+Select, prioritize, and place scenarios using `.agents/standards/test-design.md`:
+risk-based P1/P2/P3 tiers, derivation techniques (equivalence classes, boundary
+values, state transitions, decision tables, authorization matrix), and
+cheapest-reliable-layer placement. Record the reason for every P1 scenario.
+Until the plan schema has a priority field, put each scenario's tier and the
+reason in the scenario's description. Do not add fields to the artifact.
+
 Every test step must identify:
 
 * purpose
