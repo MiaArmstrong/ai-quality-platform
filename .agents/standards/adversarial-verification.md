@@ -20,7 +20,8 @@ A verifier is a refuter, not a rubber stamp.
 
 Each of these lets a test pass while the behavior under test is broken.
 
-Any one of them rules out a SUPPORTED verdict. If the affected test is the only
+Any one of them, in a test offered as evidence for the claim under review, rules
+out a SUPPORTED verdict. If the affected test is the only
 evidence for a claimed acceptance criterion or coverage conclusion, the claim
 is REFUTED. Use INSUFFICIENT_EVIDENCE instead when other evidence may exist but
 was not supplied. Otherwise, record the pattern as a concern.

@@ -1,7 +1,7 @@
 # Test Design
 
 Decide what to test, how to derive cases, which layer proves each one, and what
-not to automate. This standard covers selection and placement. Scenario format
+not to add as durable automation. This standard covers selection and placement. Scenario format
 lives in `given-when-then.md`, and refutation of a finished result lives in
 `adversarial-verification.md`.
 
@@ -95,7 +95,8 @@ worth keeping as a regression test.
 - Behavior already well covered at a lower layer. Reference that coverage
   instead of duplicating it.
 - Checks that `qa-ticket-intake` step 9 classifies as human. Use the criteria
-  in that step; this standard does not define its own. A missing helper or
+  in that step (supplied as input when reviewing a plan); this standard does not
+  define its own. A missing helper or
   fixture is not a reason to classify a check as human.
 
 ## Properties of a good test
@@ -125,7 +126,9 @@ explicitly, links the defect ticket, and whose failure message says that a
 failure may mean the defect was fixed. Record the correct expected behavior in
 the ticket and in that failure message. This is different from loosening the
 original assertion until it passes: the characterization test names the defect
-and asserts its exact current behavior. When the defect is fixed, replace the
+and asserts its exact current behavior. The characterization test replaces the
+failing assertion for the life of the defect. This replacement is the only
+sanctioned way to take a classified product defect out of the failing set. When the defect is fixed, replace the
 characterization test with a regression guard for the correct behavior
 (`definition-of-done.md`, Bug).
 
@@ -135,7 +138,7 @@ Playwright `test.fail()`, Jest `it.failing`, or `pytest.mark.xfail` without
 fixture, locator, or import, so a broken test looks like a tracked defect. A
 non-strict `xfail` also stays green after the defect is fixed.
 
-Only pytest can restrict an expected failure to one exception. If you use it,
+Of these frameworks, only pytest can restrict an expected failure to one exception. If you use it,
 set `strict=True` and `raises=` to the specific, narrowest exception the defect
 produces; `raises=AssertionError` is still generic. In unittest, Playwright,
 and Jest, use a characterization test instead.

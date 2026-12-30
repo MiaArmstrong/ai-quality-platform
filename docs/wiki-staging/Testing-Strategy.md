@@ -116,7 +116,8 @@ routing, artifact validation, and bounded sanitized results are recorded.
   transitions, decision tables, authorization matrix, configuration paths,
   error guessing, and AI-behavior partitions
 - placement at the cheapest reliable layer
-- an explicit list of what not to automate
+- an explicit list of what not to add as durable automation (whether a step is
+  executed by an agent or a human is decided by intake step 9)
 
 Known product defects are pinned with characterization tests, not generic
 expected-failure markers. QA Intake applies the standard when it builds a test
