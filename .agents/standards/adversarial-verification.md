@@ -18,8 +18,12 @@ A verifier is a refuter, not a rubber stamp.
 
 ## Vacuous-green patterns
 
-Each of these lets a test pass while the behavior under test is broken. Treat
-any one of them as grounds for `SUPPORTED_WITH_CONCERNS` at minimum.
+Each of these lets a test pass while the behavior under test is broken.
+
+Any one of them rules out a SUPPORTED verdict. If the affected test is the only
+evidence for a claimed acceptance criterion or coverage conclusion, the claim
+is REFUTED. Use INSUFFICIENT_EVIDENCE instead when other evidence may exist but
+was not supplied. Otherwise, record the pattern as a concern.
 
 - **Default-state trap**: the expected end state already holds before the
   action (the list is already sorted, the flag is already off, the field is
@@ -39,10 +43,11 @@ any one of them as grounds for `SUPPORTED_WITH_CONCERNS` at minimum.
   that may not execute, or lives only in a helper that the test may bypass.
 - **Empty iteration**: a loop over returned items that asserts nothing when the
   collection is empty (AGENTS.md section 8).
-- **Generic expected-failure markers**: non-strict `xfail`, `test.fail()`, or
-  `it.failing` pass on any failure, so a broken test looks like a tracked
-  defect. Prefer a characterization test (`test-design.md`, "Known product
-  defects").
+- **Generic expected-failure markers**: `unittest.expectedFailure`, Playwright
+  `test.fail()`, Jest `it.failing`, or a pytest `xfail` without `raises=`
+  (strict or not) pass on any failure, so a broken test looks like a tracked
+  defect. A non-strict `xfail` also stays green after the defect is fixed.
+  Prefer a characterization test (`test-design.md`, "Known product defects").
 - **Coverage by tag count**: a requirement counts as covered only if at least
   one test behind it can fail. One shallow test tagged with several
   requirement IDs is still one shallow test.
@@ -63,3 +68,12 @@ any one of them as grounds for `SUPPORTED_WITH_CONCERNS` at minimum.
 - `INSUFFICIENT_EVIDENCE`
 
 Do not force a binary answer when evidence is inadequate.
+
+## Provenance
+
+The vacuous-green patterns and reviewer conduct rules are adapted from the
+MIT-licensed `nickeynikolovv/qa-automation-pro-skill` (commit `5a449fb`):
+`agents/qa-automation-reviewer.md`,
+`skills/qa-automation-pro-skill/references/quality-gates.md`, and
+`skills/qa-automation-pro-skill/references/requirements-traceability.md`. The
+upstream copyright and permission notice is in `THIRD_PARTY_NOTICES.md`.

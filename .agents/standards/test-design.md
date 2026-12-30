@@ -19,9 +19,13 @@ Score each behavior under test on two axes:
 
 | Tier | Content | Order |
 |---|---|---|
-| P1 | Critical paths whose failure is high-impact: the core flow, money, security, data integrity | Always planned; first to automate; part of the smoke set |
+| P1 | Critical paths whose failure is high-impact: the core flow, money, security, data integrity | Always planned; first to automate |
 | P2 | Validation and negative paths, permissions, error handling, configuration paths | Planned next |
 | P3 | Edge cases: unusual states, special input, concurrency, rare configurations | When risk justifies the cost |
+
+Assign the tier from the impact x likelihood score. The Content column lists
+typical examples, not rules. Authorization failures that expose another user's
+or tenant's data are always P1.
 
 Test-case priority is not defect severity or priority. For defects, use
 `severity-vs-priority.md`.
@@ -76,7 +80,13 @@ Push each check to the cheapest layer that can prove it reliably.
 If a UI test exists only to check ten validation messages, replace it with one
 UI test and ten API cases.
 
-## What not to automate
+## What not to add as durable automation
+
+This section governs investment in the regression suite. It does not govern
+the per-step execution classification. Whether an agent or a human executes a
+step is decided by `qa-ticket-intake` step 9 (Automation candidacy). An
+objective one-off check is still executed by the agent, even when it is not
+worth keeping as a regression test.
 
 - One-off checks with no regression value.
 - UI that is still actively changing during design.
@@ -84,8 +94,8 @@ UI test and ten API cases.
   your own handling of their responses and failures.
 - Behavior already well covered at a lower layer. Reference that coverage
   instead of duplicating it.
-- Checks that need genuine subjective judgment, physical interaction, or
-  explicit human sign-off. Classify these as human. A missing helper or
+- Checks that `qa-ticket-intake` step 9 classifies as human. Use the criteria
+  in that step; this standard does not define its own. A missing helper or
   fixture is not a reason to classify a check as human.
 
 ## Properties of a good test
@@ -98,22 +108,37 @@ UI test and ten API cases.
   "Default-state trap" in `adversarial-verification.md`).
 - Arrange through fixtures, builders, or APIs; act through the behavior under
   test; assert the outcome, not the implementation.
-- It runs alone, in any order, in parallel, repeatedly, and against any
-  supported environment, using unique data and cleanup that runs even on
-  failure.
+- Where practical, it runs alone, in any order, in parallel, repeatedly, and
+  against any supported environment, using unique data and cleanup that runs
+  even on failure. Serialize shared-state tests explicitly when they cannot be
+  isolated.
 
 ## Known product defects
 
-When a test exposes a product defect that will not be fixed immediately, pin it
-with a **characterization test**. The test asserts today's wrong behavior
-explicitly, links the defect ticket, and its failure message says that a
-failure may mean the defect was fixed.
+Pin a product defect only after the failure has been classified PRODUCT
+(AGENTS.md section 13) and a defect ticket exists. Pinning a TEST or UNKNOWN
+failure as "today's behavior" turns a test bug into a green test.
 
-Do not use generic expected-failure markers (`pytest.mark.xfail` without
-`strict=True` and `raises=`, `test.fail()`, `it.failing`). They pass on any
-failure, including a broken fixture, locator, or import. A broken test then
-looks like a tracked defect. If you must use an expected-failure marker, make
-it strict and restrict it to the specific expected exception.
+When a classified product defect will not be fixed immediately, pin it with a
+**characterization test**: a new test that asserts today's wrong behavior
+explicitly, links the defect ticket, and whose failure message says that a
+failure may mean the defect was fixed. Record the correct expected behavior in
+the ticket and in that failure message. This is different from loosening the
+original assertion until it passes: the characterization test names the defect
+and asserts its exact current behavior. When the defect is fixed, replace the
+characterization test with a regression guard for the correct behavior
+(`definition-of-done.md`, Bug).
+
+Do not use generic expected-failure markers: `unittest.expectedFailure`,
+Playwright `test.fail()`, Jest `it.failing`, or `pytest.mark.xfail` without
+`raises=` (strict or not). They pass on any failure, including a broken
+fixture, locator, or import, so a broken test looks like a tracked defect. A
+non-strict `xfail` also stays green after the defect is fixed.
+
+Only pytest can restrict an expected failure to one exception. If you use it,
+set `strict=True` and `raises=` to the specific, narrowest exception the defect
+produces; `raises=AssertionError` is still generic. In unittest, Playwright,
+and Jest, use a characterization test instead.
 
 Never weaken an assertion, raise a tolerance, add retries or sleeps, or skip a
 test to make a product defect go green.
@@ -126,8 +151,11 @@ flakes. Record what was deliberately not covered and why.
 
 ## Provenance
 
-The prioritization tiers, technique list, layer-placement table, and
-characterization-test guidance are adapted from the MIT-licensed
-`nickeynikolovv/qa-automation-pro-skill` (`references/test-design.md`,
-`references/quality-gates.md`). They have been generalized here beyond
-Playwright and Jest, and AI-evaluation content has been added.
+The prioritization tiers, technique list, layer-placement table, test
+properties, and known-defect guidance are adapted from the MIT-licensed
+`nickeynikolovv/qa-automation-pro-skill` (commit `5a449fb`):
+`skills/qa-automation-pro-skill/references/test-design.md`,
+`skills/qa-automation-pro-skill/references/quality-gates.md`, and
+`agents/qa-automation-reviewer.md`. They have been generalized beyond
+Playwright and Jest, and AI-evaluation and governance content has been added.
+The upstream copyright and permission notice is in `THIRD_PARTY_NOTICES.md`.
