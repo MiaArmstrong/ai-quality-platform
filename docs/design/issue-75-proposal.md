@@ -67,6 +67,10 @@ Orchestrator-accepted fixes:
   `unknown` also carries a caveat line: model changes inside `unknown` cannot be detected.
 - NIT: Testing-Strategy names the exact API model id as the canonical spelling (for example
   `claude-opus-5-5`, not `claude-opus-5.5`), so one model never splits into two groups.
+- Implementation-review fixes: parts are also split on `_`, and a trailing `v?digits` suffix is
+  stripped before the placeholder check, so `unknown_1`, `unknownv2`, `tbd_2` and `latest_4`
+  fail. The real-ledger metrics test runs on lines 1 to 70 only, so a later legitimate model
+  change cannot turn CI red (warnings never fail CI).
 - Digest pin: the SHA-256 of ledger lines 1 to 70 (`str.splitlines()`, joined with `\n`) is
   `8f7d410bcef1009a666edc74889c44c8e797da0d21b7520d1d21e78394237019`, computed independently
   by the Verifier at b1d5bdb and 427ef83. The code constant must equal this literal, and a

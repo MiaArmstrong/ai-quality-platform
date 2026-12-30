@@ -16,7 +16,7 @@ Model and effort (issue #75). Findings on a line after the legacy cut-over must 
 .agents/schemas/review-finding.v2.schema.json and the token rules in `token_problem`:
 `model` and `effort` are required strings. A model must start with a letter, contain a
 digit, and have no placeholder-word part (unknown, null, none, na, tbd, todo, default,
-latest, auto; trailing digits are ignored, so `unknown1` and `tbd-1` fail). The exact
+latest, auto; a trailing v?digits suffix is ignored, so `unknown1`, `unknownv2` and `tbd_2` fail). The exact
 literal `unknown` is the one "not knowable" value: any reviewer's `effort`, and the `model`
 of `codex` and `other` only. A new `other` finding needs a `reviewer_detail`. Legacy lines
 (1 to LEGACY_LINES) keep their null/absent/bare values and are guarded by a pinned SHA-256
@@ -49,11 +49,12 @@ LEGACY_LINES = 70
 # means editing this constant, which is visible in review.
 LEGACY_PREFIX_SHA256 = "8f7d410bcef1009a666edc74889c44c8e797da0d21b7520d1d21e78394237019"
 
-# Words that stand in for "no model". Checked after stripping trailing digits from each part.
+# Words that stand in for "no model". Checked on each part after stripping a trailing version suffix (v?digits).
 PLACEHOLDER_WORDS = frozenset({"unknown", "null", "none", "na", "tbd", "todo", "default", "latest", "auto"})
 UNKNOWN = "unknown"
 _TOKEN_SHAPE = re.compile(r"[a-z][a-z0-9._:/+-]{0,99}", re.ASCII)
-_TOKEN_SEPARATORS = re.compile(r"[-.:/+]")
+_TOKEN_SEPARATORS = re.compile(r"[-._:/+]")
+_VERSION_SUFFIX = re.compile(r"v?[0-9]+$")
 
 
 @dataclass(frozen=True)
@@ -90,7 +91,7 @@ def token_problem(value: Any, *, need_digit: bool, allow_unknown: bool) -> str |
     if not _TOKEN_SHAPE.fullmatch(value):
         return f"{value!r} must be 1-100 chars, start with a lowercase letter and use only a-z 0-9 . _ : / + -"
     parts = _TOKEN_SEPARATORS.split(value)
-    words = [part.rstrip("0123456789") for part in parts] + ["".join(parts).rstrip("0123456789")]
+    words = [_VERSION_SUFFIX.sub("", part) for part in parts + ["".join(parts)]]
     if any(word in PLACEHOLDER_WORDS for word in words):
         return f"{value!r} contains a placeholder word"
     if need_digit and not any(ch.isdigit() for ch in value):

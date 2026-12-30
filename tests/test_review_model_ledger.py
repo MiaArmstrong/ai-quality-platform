@@ -98,11 +98,17 @@ class NewFindingRuleTests(unittest.TestCase):
 
     def test_placeholder_models_with_digits_are_rejected_for_every_reviewer(self):
         values = ["unknown-2", "unknown1", "tbd-1", "latest-4", "none0", "0", "1", "claude-opus-latest-1",
-                  "un-known1", "gpt-null-5", "default-2", "auto.3", "na1"]
+                  "un-known1", "gpt-null-5", "default-2", "auto.3", "na1", "unknown_1", "unknownv2", "tbd_2",
+                  "latest_4", "unknown-v2", "none_v0"]
         for reviewer in ("adversarial_verifier", "codex", "other"):
             for value in values:
                 with self.subTest(reviewer=reviewer, model=value):
                     self.assert_rejects(new_finding(reviewer=reviewer, model=value, reviewer_detail="example-tool"), "model")
+
+    def test_real_model_ids_with_placeholder_lookalike_letters_still_pass(self):
+        for value in ("gpt-5-nano", "claude-opus-5-5", "claude-fable-5-2", "gpt-5.2-codex", "o4-mini", "gemini-2.5-pro"):
+            with self.subTest(model=value):
+                self.assertIsNone(token_problem(value, need_digit=True, allow_unknown=False))
 
     def test_token_problem_rule_directly(self):
         self.assertIsNone(token_problem("claude-opus-5-5", need_digit=True, allow_unknown=False))
@@ -442,14 +448,17 @@ class ModelMetricsTests(unittest.TestCase):
         self.assertEqual([w["kind"] for w in data["warnings"]], ["mixed_model"])
         self.assertEqual(len(data["reviewers"]["adversarial_verifier"]["by_model"]), 2)
 
-    def test_real_ledger_reports_notes_only_and_no_mixed_model(self):
+    def test_legacy_prefix_of_the_committed_ledger_reports_no_warnings(self):
+        # Lines 1-70 only: later legitimate model changes append to the live ledger and must not fail CI.
         records, errors = read_ledger(DEFAULT_LEDGER)
         self.assertEqual(errors, [])
-        result = review_metrics.compute_metrics([r for _, r in records])
-        self.assertNotIn("mixed_model", kinds(result))
-        self.assertNotIn("mixed_effort", kinds(result))
-        self.assertTrue(all(w["severity"] == "NOTE" for w in result["warnings"]))
-        self.assertTrue(result["reviewers"])
+        legacy = [r for number, r in records if number <= LEGACY_LINES]
+        self.assertTrue(legacy)
+        result = review_metrics.compute_metrics(legacy)
+        self.assertEqual(result["warnings"], [])
+        self.assertEqual(sorted(result["reviewers"]), ["adversarial_verifier", "codex"])
+        rows = {name: [r["model"] for r in entry["by_model"]] for name, entry in result["reviewers"].items()}
+        self.assertEqual(rows, {"adversarial_verifier": ["claude-opus"], "codex": ["(not recorded)"]})
 
 
 if __name__ == "__main__":

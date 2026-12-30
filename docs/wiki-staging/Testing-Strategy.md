@@ -215,8 +215,9 @@ record, so a record cannot declare itself old.
   not `claude-opus-5.5` and not `Claude Opus 5.5`), so one model is never split into two
   groups. Required token: lowercase letters, digits and `. _ : / + -`, starting with a
   letter, containing a version digit, with no placeholder word (`unknown`, `null`, `none`,
-  `na`, `tbd`, `todo`, `default`, `latest`, `auto`; trailing digits are ignored, so
-  `unknown1` and `tbd-1` fail). Bare `claude-opus`, `codex` or `gpt` are rejected.
+  `na`, `tbd`, `todo`, `default`, `latest`, `auto`; parts are split on `- . _ : / +` and a
+  trailing `v`-and-digits suffix is ignored, so `unknown1`, `unknownv2`, `tbd_2` and
+  `latest-4` fail; `gpt-5-nano` and `claude-opus-5-5` pass). Bare `claude-opus`, `codex` or `gpt` are rejected.
 - The exact literal `unknown` means "not knowable". For `model` only `codex` and `other`
   may use it; `adversarial_verifier` must record its exact model id (the subagent knows
   it). The Codex GitHub reviewer exposes no model in its receipts, status comments or
@@ -227,9 +228,10 @@ record, so a record cannot declare itself old.
 - `other` is never used for the adversarial verifier: that would bypass the exact-model
   rule. A new `other` finding must carry a non-blank `reviewer_detail` naming the tool.
 - Missing or `null` model means "not recorded" and is valid only on the legacy lines
-  (the 16 Codex findings have no model; the 17 Verifier findings say `claude-opus`).
-  Metrics label it `(not recorded)`, which is different from `unknown`. There is no
-  backfill; past values stay as recorded.
+  (the 16 Codex findings have no model). Metrics label it `(not recorded)`, which is
+  different from `unknown`. The 17 legacy Verifier findings say `claude-opus`, a recorded
+  name without a version: metrics show them as their own `claude-opus` row, not as
+  `(not recorded)`. There is no backfill; past values stay as recorded.
 - A wrongly recorded model is permanent: the ledger is append-only and a `decision`
   cannot change a finding's model. It shows up as its own `by model` row, and as a
   `mixed_model` warning if it looks like a version. There is no correction record.
