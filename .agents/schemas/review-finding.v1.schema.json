@@ -124,6 +124,13 @@
           ],
           "maxLength": 100
         },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        },
         "review_round": {
           "type": "integer",
           "minimum": 1

@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "review-finding/v2-overlay",
+  "title": "Overlay for review-finding records after the legacy cut-over (applied in addition to v1)",
+  "description": "Structural rules only. The token rules that need more than a regex (placeholder words, version digit, which reviewer may record 'unknown') are in tools/review_ledger.py, which also applies re.fullmatch because jsonschema runs 'pattern' with re.search.",
+  "if": {
+    "properties": {
+      "record_type": {
+        "const": "finding"
+      }
+    },
+    "required": [
+      "record_type"
+    ]
+  },
+  "then": {
+    "required": [
+      "model",
+      "effort"
+    ],
+    "properties": {
+      "model": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100,
+        "pattern": "^[a-z][a-z0-9._:/+-]*$"
+      },
+      "effort": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100,
+        "pattern": "^[a-z][a-z0-9._:/+-]*$"
+      }
+    },
+    "if": {
+      "properties": {
+        "reviewer": {
+          "const": "other"
+        }
+      },
+      "required": [
+        "reviewer"
+      ]
+    },
+    "then": {
+      "required": [
+        "reviewer_detail"
+      ]
+    }
+  }
+}
