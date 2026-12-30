@@ -401,8 +401,13 @@ class ValidationTests(unittest.TestCase):
                     shutil.copytree(ROOT / extra, root / extra)
             (root / "docs/metrics/review-findings.v1.jsonl").write_text(json.dumps(finding(outcome="MAYBE")) + "\n", encoding="utf-8")
             errors = [e for e in validate_repository(root) if "review ledger" in e]
-        self.assertEqual(len(errors), 1, errors)
-        self.assertIn("review-findings.v1.jsonl:1", errors[0])
+        # The one-line copy also breaks the pinned legacy prefix (issue #75), so there are two
+        # errors; assert each by content instead of counting one error at ":1".
+        self.assertEqual(len(errors), 2, errors)
+        outcome = [e for e in errors if "MAYBE" in e]
+        prefix = [e for e in errors if "legacy prefix modified" in e]
+        self.assertEqual((len(outcome), len(prefix)), (1, 1), errors)
+        self.assertIn("review-findings.v1.jsonl:1", outcome[0])
 
     def test_empty_ledger_is_valid(self):
         self.assertEqual(self.errors([]), [])

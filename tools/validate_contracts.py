@@ -17,7 +17,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from tools.review_ledger import validate_ledger  # noqa: E402
+from tools.review_ledger import REPO_CUTOVER, validate_ledger  # noqa: E402
 
 
 EXPECTED_VERDICTS = [
@@ -400,17 +400,23 @@ def validate_repository(root: Path) -> list[str]:
 
 def _review_ledger_errors(root: Path) -> list[str]:
     schema_path = root / ".agents/schemas/review-finding.v1.schema.json"
+    overlay_path = root / ".agents/schemas/review-finding.v2.schema.json"
     ledger_path = root / "docs/metrics/review-findings.v1.jsonl"
-    if not schema_path.is_file():
-        return [f"review ledger: missing schema {schema_path.relative_to(root).as_posix()}"]
+    for needed in (schema_path, overlay_path):
+        if not needed.is_file():
+            return [f"review ledger: missing schema {needed.relative_to(root).as_posix()}"]
     if not ledger_path.is_file():
         return [f"review ledger: missing {ledger_path.relative_to(root).as_posix()}"]
     try:
         schema = load_json(schema_path)
         Draft202012Validator.check_schema(schema)
+        overlay = load_json(overlay_path)
+        Draft202012Validator.check_schema(overlay)
     except Exception as exc:  # noqa: BLE001 - report any schema problem as a contract error
         return [f"review ledger schema: {exc}"]
-    return [f"review ledger: {error}" for error in validate_ledger(ledger_path, schema)]
+    # The committed ledger always gets the cut-over rule and the pinned legacy-prefix digest.
+    errors = validate_ledger(ledger_path, schema, cutover=REPO_CUTOVER, overlay_schema=overlay)
+    return [f"review ledger: {error}" for error in errors]
 
 
 def main() -> int:
