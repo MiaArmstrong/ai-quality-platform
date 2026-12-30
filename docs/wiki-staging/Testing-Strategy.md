@@ -150,7 +150,8 @@ Whether a reviewer's findings were real is recorded in an append-only ledger,
 `.agents/schemas/review-finding.v1.schema.json`). Three record kinds:
 
 - `finding`: PR number and head SHA, reviewer (`adversarial_verifier`, `codex`,
-  `other` with optional `reviewer_detail`), model if known, review round, link to
+  `other` with a `reviewer_detail`), `model` and `effort` (see "Model and effort"
+  below), review round, link to
   the finding, the reviewer's severity copied verbatim, an outcome
   (`VALID_FIXED`, `VALID_DEFERRED` with `deferred_issue`, `INVALID`, `DUPLICATE`
   with `duplicate_of`, `UNKNOWN`), `outcome_status`, and who decided it and when.
@@ -202,6 +203,61 @@ with `DUPLICATE`; `decided_by` / `recorded_by` need a non-blank character;
 required, offset `Z`, `z` or `±HH:MM`; leap seconds are not accepted). `--json` output carries a top-level `no_data` flag (true when no
 confirmed finding exists). It rejects invalid JSON lines, a missing or unknown outcome, a missing
 `deferred_issue` or `duplicate_of`, and a repeated `finding_ref`, naming the line.
+
+### Model and effort (issue #75)
+
+Per-reviewer precision is only meaningful if the reviewer's model is known, so every NEW
+`finding` records `model` and `effort`. "New" means a ledger line after line 70 (the
+length when the rule was adopted); it is decided by line position, never by a field of the
+record, so a record cannot declare itself old.
+
+- `model`: the exact API model id, spelled as the provider spells it (`claude-opus-5-5`,
+  not `claude-opus-5.5` and not `Claude Opus 5.5`), so one model is never split into two
+  groups. Required token: lowercase letters, digits and `. _ : / + -`, starting with a
+  letter, containing a version digit, with no placeholder word (`unknown`, `null`, `none`,
+  `na`, `tbd`, `todo`, `default`, `latest`, `auto`; trailing digits are ignored, so
+  `unknown1` and `tbd-1` fail). Bare `claude-opus`, `codex` or `gpt` are rejected.
+- The exact literal `unknown` means "not knowable". For `model` only `codex` and `other`
+  may use it; `adversarial_verifier` must record its exact model id (the subagent knows
+  it). The Codex GitHub reviewer exposes no model in its receipts, status comments or
+  inline comments (checked on PRs #71, #70, #63 and #61, 2026-12-28), so its findings
+  are `unknown` unless a human supplies the model from a source outside the PR.
+- `effort`: the level the orchestrator explicitly set (`low`, `medium`, `high`, `xhigh`,
+  `max`), or `unknown`, which is allowed for every reviewer. Do not guess it.
+- `other` is never used for the adversarial verifier: that would bypass the exact-model
+  rule. A new `other` finding must carry a non-blank `reviewer_detail` naming the tool.
+- Missing or `null` model means "not recorded" and is valid only on the legacy lines
+  (the 16 Codex findings have no model; the 17 Verifier findings say `claude-opus`).
+  Metrics label it `(not recorded)`, which is different from `unknown`. There is no
+  backfill; past values stay as recorded.
+- A wrongly recorded model is permanent: the ledger is append-only and a `decision`
+  cannot change a finding's model. It shows up as its own `by model` row, and as a
+  `mixed_model` warning if it looks like a version. There is no correction record.
+
+Guard on the legacy lines: the SHA-256 of lines 1 to 70 is pinned in
+`tools/review_ledger.py` (`LEGACY_PREFIX_SHA256`). Inserting, editing, deleting,
+reordering or truncating anything in those lines is a `legacy prefix modified` error,
+because the last legacy findings are followed only by decision records and position
+alone would miss an insertion. The rule and the digest apply to the committed ledger path,
+in CI (`tools/validate_contracts.py`) and in `tools/review_metrics.py`, and to any file
+whose first 70 lines hash to the pinned digest, whatever its path. A different file
+(`--ledger OTHER`) gets no cut-over rule. To change a legacy line on purpose, edit
+the constant in the same reviewed change.
+
+`tools/review_metrics.py` prints a `by model` table under each reviewer (confirmed
+count and precision per model, with numerator/denominator) and a `warnings` list in
+`--json`. `other` keeps its single pooled row; only its rows and warnings are split by
+`reviewer_detail`. Warnings never change the exit code:
+
+- `WARNING [mixed_model]`: a reviewer series has two or more distinct versioned models.
+  Pooled precision is not comparable; use the per-model rows.
+- `WARNING [mixed_effort]`: one model has two or more recorded effort levels (`unknown`
+  and `(not recorded)` are ignored).
+- `NOTE [legacy_vs_new]`: `(not recorded)`, an unversioned name or `unknown` appears with
+  other labels. Those findings cannot be shown to be the same model, so pooled precision
+  may mix models.
+- `NOTE [unknown_model]`: a series containing `unknown` cannot reveal a model change
+  inside `unknown`, so a real change there is invisible.
 
 Assumptions (conservative, owner may change): the same point raised again in a
 later round is its own `finding` record, marked `DUPLICATE` with `duplicate_of`

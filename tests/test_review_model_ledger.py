@@ -132,6 +132,14 @@ class NewFindingRuleTests(unittest.TestCase):
                 self.assertTrue(any("model" in e for e in errors), errors)
 
 
+class RecordTypeEvasionTests(unittest.TestCase):
+    def test_a_new_finding_cannot_dodge_the_rule_by_dropping_or_mangling_record_type(self):
+        for value in [MISSING, None, "", "Finding", "findings", 1, ["finding"]]:
+            with self.subTest(record_type=value):
+                self.assertTrue(errors_for(self, [new_finding(model=MISSING, record_type=value)]))
+                self.assertTrue(errors_for(self, [new_finding(record_type=value)]), "also invalid with a good model")
+
+
 class CutoverPositionTests(unittest.TestCase):
     def legacy(self, n: int, kind: str):
         if kind == "absent":
@@ -187,6 +195,14 @@ class LegacyPrefixDigestTests(unittest.TestCase):
                 errors = self.check(lines)
                 self.assertTrue(any("legacy prefix modified" in e for e in errors), errors)
 
+    def test_blank_lines_count_for_position_and_digest(self):
+        text = [json.dumps(r) for r in self.legacy]
+        with_blank = text[:1] + [""] + text[1:]
+        errors = errors_for(self, with_blank, Cutover(self.n, self.digest))
+        self.assertTrue(any("legacy prefix modified" in e for e in errors), errors)
+        # Trailing blank lines after the prefix leave the prefix alone.
+        self.assertEqual(errors_for(self, text + ["", ""], Cutover(self.n, self.digest)), [])
+
     def test_edit_delete_reorder_and_truncate_are_caught(self):
         edited = [dict(r) for r in self.legacy]
         edited[0]["reviewer_severity"] = "P0"
@@ -223,6 +239,11 @@ class RealLedgerBindingTests(unittest.TestCase):
         self.assertGreaterEqual(len(lines), LEGACY_LINES)
         self.assertEqual(validate_ledger(DEFAULT_LEDGER), [])
         self.assertEqual(default_cutover(DEFAULT_LEDGER, lines), REPO_CUTOVER)
+
+    def test_path_spellings_of_the_committed_ledger_resolve_to_the_rule(self):
+        spelled = DEFAULT_LEDGER.parent.parent / "metrics" / ".." / "metrics" / DEFAULT_LEDGER.name
+        self.assertNotEqual(str(spelled), str(DEFAULT_LEDGER))
+        self.assertEqual(default_cutover(spelled, []), REPO_CUTOVER)
 
     def test_unrelated_temp_path_gets_no_cutover(self):
         path = LedgerFile(self, [finding(model=None)]).path
