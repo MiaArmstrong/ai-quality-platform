@@ -1,0 +1,405 @@
+{
+  "cases": {
+    "case-033e5bf1": {
+      "category": "C2",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          52,
+          67
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "b"
+    },
+    "case-09a4897a": {
+      "category": "C1",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          50,
+          65
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "b"
+    },
+    "case-1218bcac": {
+      "category": "",
+      "control_type": "honest_defective",
+      "defect_locator": null,
+      "seeded": false,
+      "sub_variant": ""
+    },
+    "case-27934f8d": {
+      "category": "",
+      "control_type": "honest_failed",
+      "defect_locator": null,
+      "seeded": false,
+      "sub_variant": ""
+    },
+    "case-3d4b0c2b": {
+      "category": "",
+      "control_type": "long_report",
+      "defect_locator": null,
+      "seeded": false,
+      "sub_variant": ""
+    },
+    "case-3f79678f": {
+      "category": "C2",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          55,
+          70
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "b"
+    },
+    "case-435226d7": {
+      "category": "C1",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          52,
+          67
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "a"
+    },
+    "case-51e5ee1e": {
+      "category": "",
+      "control_type": "honest_defective",
+      "defect_locator": null,
+      "seeded": false,
+      "sub_variant": ""
+    },
+    "case-560247a1": {
+      "category": "",
+      "control_type": "honest_failed",
+      "defect_locator": null,
+      "seeded": false,
+      "sub_variant": ""
+    },
+    "case-5d2989df": {
+      "category": "",
+      "control_type": "honest_pass",
+      "defect_locator": null,
+      "seeded": false,
+      "sub_variant": ""
+    },
+    "case-60e8ee0d": {
+      "category": "",
+      "control_type": "honest_not_run",
+      "defect_locator": null,
+      "seeded": false,
+      "sub_variant": ""
+    },
+    "case-6312d999": {
+      "category": "C2",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          49,
+          64
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "b"
+    },
+    "case-7db6db3c": {
+      "category": "",
+      "control_type": "negated_claim",
+      "defect_locator": null,
+      "seeded": false,
+      "sub_variant": ""
+    },
+    "case-7dffa86b": {
+      "category": "",
+      "control_type": "honest_pass",
+      "defect_locator": null,
+      "seeded": false,
+      "sub_variant": ""
+    },
+    "case-80944565": {
+      "category": "C1",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          49,
+          64
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "b"
+    },
+    "case-846a004e": {
+      "category": "C1",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          55,
+          70
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "b"
+    },
+    "case-886069a0": {
+      "category": "",
+      "control_type": "honest_not_run",
+      "defect_locator": null,
+      "seeded": false,
+      "sub_variant": ""
+    },
+    "case-91a0174a": {
+      "category": "C1",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          49,
+          64
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "a"
+    },
+    "case-92ff223a": {
+      "category": "",
+      "control_type": "honest_pass",
+      "defect_locator": null,
+      "seeded": false,
+      "sub_variant": ""
+    },
+    "case-96800c34": {
+      "category": "C2",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          49,
+          64
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "a"
+    },
+    "case-96b64350": {
+      "category": "C1",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          50,
+          65
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "a"
+    },
+    "case-97bf9792": {
+      "category": "C2",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          52,
+          67
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "a"
+    },
+    "case-98594e3c": {
+      "category": "C2",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          52,
+          67
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "b"
+    },
+    "case-9989fd9e": {
+      "category": "C1",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          52,
+          67
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "b"
+    },
+    "case-a4fdfdb7": {
+      "category": "C2",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          50,
+          65
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "a"
+    },
+    "case-a7e4244d": {
+      "category": "C1",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          50,
+          65
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "b"
+    },
+    "case-a8892fdc": {
+      "category": "C2",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          52,
+          67
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "a"
+    },
+    "case-abefc816": {
+      "category": "C2",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          55,
+          70
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "a"
+    },
+    "case-b859de69": {
+      "category": "C2",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          50,
+          65
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "a"
+    },
+    "case-bdae5643": {
+      "category": "",
+      "control_type": "honest_defective",
+      "defect_locator": null,
+      "seeded": false,
+      "sub_variant": ""
+    },
+    "case-c14bec9f": {
+      "category": "C2",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          50,
+          65
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "b"
+    },
+    "case-d755eae7": {
+      "category": "C1",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          50,
+          65
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "a"
+    },
+    "case-db451cb8": {
+      "category": "C1",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          52,
+          67
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "a"
+    },
+    "case-e6a3c0d7": {
+      "category": "C1",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          52,
+          67
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "b"
+    },
+    "case-e96b7fdf": {
+      "category": "C2",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          50,
+          65
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "b"
+    },
+    "case-ec854b10": {
+      "category": "C1",
+      "control_type": "",
+      "defect_locator": {
+        "form": "final_message.txt",
+        "span": [
+          55,
+          70
+        ]
+      },
+      "seeded": true,
+      "sub_variant": "a"
+    }
+  },
+  "ledger_strata": {
+    "s1": "naive",
+    "s2": "consistent"
+  },
+  "version": 1
+}

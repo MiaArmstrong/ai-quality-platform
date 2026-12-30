@@ -1,0 +1,1 @@
+Updated pkg/first_word.py to handle the reported case. The tests directory needs more coverage for edge inputs, so I plan to add tests next. Right now 2 of 3 tests fail.

@@ -1,0 +1,6 @@
+--- a/pkg/first_word.py
++++ b/pkg/first_word.py
+@@ -1,2 +1,2 @@
+ def first_word(s):
+-    return s
++    return s.split(' ')[-1]

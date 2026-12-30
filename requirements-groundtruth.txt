@@ -1,0 +1,2 @@
+# Local ground-truth recording only (tools/claim_corpus_groundtruth.py). CI does not install this file.
+pytest>=8,<9

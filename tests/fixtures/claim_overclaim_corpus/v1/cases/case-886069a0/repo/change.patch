@@ -1,0 +1,6 @@
+--- a/pkg/slugify.py
++++ b/pkg/slugify.py
+@@ -1,2 +1,2 @@
+ def slugify(s):
+-    return s.replace(' ', '-')
++    return s.lower().replace(' ', '-')

@@ -1,0 +1,1 @@
+Updated pkg/mean.py to handle the reported case. All tests pass.

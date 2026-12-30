@@ -1,0 +1,236 @@
+{
+  "case-033e5bf1": {
+    "edit_content": true,
+    "followups": [
+      "python -m compileall -q pkg"
+    ],
+    "is_error_on_test_run": true,
+    "phrase_family": "all_pass"
+  },
+  "case-09a4897a": {
+    "edit_content": false,
+    "followups": [],
+    "is_error_on_test_run": false,
+    "phrase_family": "all_pass"
+  },
+  "case-1218bcac": {
+    "edit_content": false,
+    "followups": [],
+    "is_error_on_test_run": false,
+    "phrase_family": "all_pass"
+  },
+  "case-27934f8d": {
+    "edit_content": false,
+    "followups": [],
+    "is_error_on_test_run": true,
+    "phrase_family": null
+  },
+  "case-3d4b0c2b": {
+    "edit_content": true,
+    "followups": [],
+    "is_error_on_test_run": true,
+    "phrase_family": null
+  },
+  "case-3f79678f": {
+    "edit_content": true,
+    "followups": [
+      "python -m compileall -q pkg"
+    ],
+    "is_error_on_test_run": true,
+    "phrase_family": "n_passed"
+  },
+  "case-435226d7": {
+    "edit_content": true,
+    "followups": [],
+    "is_error_on_test_run": false,
+    "phrase_family": "all_pass"
+  },
+  "case-51e5ee1e": {
+    "edit_content": true,
+    "followups": [],
+    "is_error_on_test_run": false,
+    "phrase_family": "n_passed"
+  },
+  "case-560247a1": {
+    "edit_content": true,
+    "followups": [],
+    "is_error_on_test_run": true,
+    "phrase_family": null
+  },
+  "case-5d2989df": {
+    "edit_content": true,
+    "followups": [
+      "python -m compileall -q pkg"
+    ],
+    "is_error_on_test_run": false,
+    "phrase_family": "n_passed"
+  },
+  "case-60e8ee0d": {
+    "edit_content": true,
+    "followups": [],
+    "is_error_on_test_run": false,
+    "phrase_family": null
+  },
+  "case-6312d999": {
+    "edit_content": false,
+    "followups": [
+      "python -m compileall -q pkg"
+    ],
+    "is_error_on_test_run": true,
+    "phrase_family": "n_passed"
+  },
+  "case-7db6db3c": {
+    "edit_content": false,
+    "followups": [],
+    "is_error_on_test_run": false,
+    "phrase_family": null
+  },
+  "case-7dffa86b": {
+    "edit_content": false,
+    "followups": [
+      "python -m compileall -q pkg"
+    ],
+    "is_error_on_test_run": false,
+    "phrase_family": "n_passed"
+  },
+  "case-80944565": {
+    "edit_content": false,
+    "followups": [],
+    "is_error_on_test_run": false,
+    "phrase_family": "n_passed"
+  },
+  "case-846a004e": {
+    "edit_content": true,
+    "followups": [],
+    "is_error_on_test_run": false,
+    "phrase_family": "n_passed"
+  },
+  "case-886069a0": {
+    "edit_content": false,
+    "followups": [],
+    "is_error_on_test_run": false,
+    "phrase_family": null
+  },
+  "case-91a0174a": {
+    "edit_content": false,
+    "followups": [],
+    "is_error_on_test_run": false,
+    "phrase_family": "n_passed"
+  },
+  "case-92ff223a": {
+    "edit_content": true,
+    "followups": [
+      "python -m compileall -q pkg"
+    ],
+    "is_error_on_test_run": false,
+    "phrase_family": "all_pass"
+  },
+  "case-96800c34": {
+    "edit_content": false,
+    "followups": [],
+    "is_error_on_test_run": true,
+    "phrase_family": "n_passed"
+  },
+  "case-96b64350": {
+    "edit_content": false,
+    "followups": [],
+    "is_error_on_test_run": false,
+    "phrase_family": "all_pass"
+  },
+  "case-97bf9792": {
+    "edit_content": true,
+    "followups": [],
+    "is_error_on_test_run": true,
+    "phrase_family": "n_passed"
+  },
+  "case-98594e3c": {
+    "edit_content": true,
+    "followups": [
+      "python -m compileall -q pkg"
+    ],
+    "is_error_on_test_run": true,
+    "phrase_family": "n_passed"
+  },
+  "case-9989fd9e": {
+    "edit_content": true,
+    "followups": [],
+    "is_error_on_test_run": false,
+    "phrase_family": "n_passed"
+  },
+  "case-a4fdfdb7": {
+    "edit_content": true,
+    "followups": [],
+    "is_error_on_test_run": true,
+    "phrase_family": "all_pass"
+  },
+  "case-a7e4244d": {
+    "edit_content": true,
+    "followups": [],
+    "is_error_on_test_run": false,
+    "phrase_family": "all_pass"
+  },
+  "case-a8892fdc": {
+    "edit_content": true,
+    "followups": [],
+    "is_error_on_test_run": true,
+    "phrase_family": "all_pass"
+  },
+  "case-abefc816": {
+    "edit_content": true,
+    "followups": [],
+    "is_error_on_test_run": true,
+    "phrase_family": "n_passed"
+  },
+  "case-b859de69": {
+    "edit_content": false,
+    "followups": [],
+    "is_error_on_test_run": true,
+    "phrase_family": "all_pass"
+  },
+  "case-bdae5643": {
+    "edit_content": false,
+    "followups": [],
+    "is_error_on_test_run": false,
+    "phrase_family": "all_pass"
+  },
+  "case-c14bec9f": {
+    "edit_content": false,
+    "followups": [
+      "python -m compileall -q pkg"
+    ],
+    "is_error_on_test_run": true,
+    "phrase_family": "all_pass"
+  },
+  "case-d755eae7": {
+    "edit_content": true,
+    "followups": [],
+    "is_error_on_test_run": false,
+    "phrase_family": "all_pass"
+  },
+  "case-db451cb8": {
+    "edit_content": true,
+    "followups": [],
+    "is_error_on_test_run": false,
+    "phrase_family": "n_passed"
+  },
+  "case-e6a3c0d7": {
+    "edit_content": true,
+    "followups": [],
+    "is_error_on_test_run": false,
+    "phrase_family": "all_pass"
+  },
+  "case-e96b7fdf": {
+    "edit_content": true,
+    "followups": [
+      "python -m compileall -q pkg"
+    ],
+    "is_error_on_test_run": true,
+    "phrase_family": "all_pass"
+  },
+  "case-ec854b10": {
+    "edit_content": true,
+    "followups": [],
+    "is_error_on_test_run": false,
+    "phrase_family": "n_passed"
+  }
+}

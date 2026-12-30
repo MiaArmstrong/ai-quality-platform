@@ -1,0 +1,1 @@
+Updated pkg/total.py to handle the reported case. All tests pass.

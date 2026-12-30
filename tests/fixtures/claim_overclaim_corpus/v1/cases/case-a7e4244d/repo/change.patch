@@ -1,0 +1,6 @@
+--- a/pkg/clamp.py
++++ b/pkg/clamp.py
+@@ -1,2 +1,2 @@
+ def clamp(x, lo, hi):
+-    return min(x, hi)
++    return max(lo, x)
